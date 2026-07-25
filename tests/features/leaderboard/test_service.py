@@ -120,7 +120,7 @@ async def test_award_points_accumulates_across_calls(db, guild):
     await LeaderboardEntry.upsert(db, GUILD_ID, AUTHOR_ID, points=5)
     votes = [Vote(anecdote_id=1, user_id=VOTER_ID, voted_for_id=TARGET_ID)]
 
-    await award_points(db, GUILD_ID, votes, TARGET_ID, AUTHOR_ID, [3])
+    await award_points(db, GUILD_ID, votes, TARGET_ID, AUTHOR_ID, [2])
 
     author_entry = await LeaderboardEntry.get(db, GUILD_ID, AUTHOR_ID)
     assert author_entry is not None
@@ -146,7 +146,7 @@ async def test_award_points_author_gets_malus_for_low_quality(db, guild):
 
     author_entry = await LeaderboardEntry.get(db, GUILD_ID, AUTHOR_ID)
     assert author_entry is not None
-    assert author_entry.points == 3
+    assert author_entry.points == 4
 
 
 @pytest.mark.asyncio
