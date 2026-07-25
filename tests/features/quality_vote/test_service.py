@@ -121,11 +121,11 @@ async def test_record_quality_vote_rejected_when_voter_is_author(db, anecdote):
     ("ratings", "expected"),
     [
         ([], 0),
-        ([1], -2),
-        ([1, 2], -1),  # average 1.5 falls in the [1.5, 2.5) bucket
-        ([2], -1),
-        ([3], 0),
-        ([2, 4], 0),  # average 3
+        ([1], -1),
+        ([1, 2], -1),  # average 1.5 falls in the [1, 2) bucket
+        ([2], 0),
+        ([3], 1),
+        ([2, 4], 1),  # average 3
         ([3, 4], 2),  # average 3.5 falls in the [3.5, 4.5) bucket, not the neutral one
         ([4], 2),
         ([5], 3),

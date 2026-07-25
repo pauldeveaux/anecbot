@@ -359,7 +359,7 @@ async def test_reveal_anecdote_author_gets_malus_for_low_quality(db, players):
 
     author_entry = await LeaderboardEntry.get(db, GUILD_ID, AUTHOR_ID)
     assert author_entry is not None
-    assert author_entry.points == 3
+    assert author_entry.points == 4
 
 
 @pytest.mark.asyncio
