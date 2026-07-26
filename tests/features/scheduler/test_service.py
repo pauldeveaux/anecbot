@@ -278,6 +278,24 @@ async def test_check_publications_only_checks_started_guilds(db, players):
 
 
 @pytest.mark.asyncio
+async def test_check_publications_skips_guilds_in_removal_grace_period(db, players):
+    """A started guild that's in its removal grace period is skipped."""
+    await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "x", target_label="Cible", choice_labels=["Autre"]
+    )
+    await Guild.upsert(db, GUILD_ID, removed_at="2026-07-13T00:00:00")
+    channel = _FakeChannel()
+    bot = _FakeBot({CHANNEL_ID: channel})
+
+    triggered = await check_publications(
+        cast(discord.Client, bot), db, datetime(2026, 7, 13, 15, 0)
+    )
+
+    assert triggered == 0
+    assert channel.sent_embeds == []
+
+
+@pytest.mark.asyncio
 async def test_check_publications_continues_after_guild_failure(db, players):
     """A guild whose publish attempt raises doesn't stop other guilds from being checked."""
     await Anecdote.create(db, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="boom")
