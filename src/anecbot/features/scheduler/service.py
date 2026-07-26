@@ -11,6 +11,7 @@ from anecbot.features.leaderboard.service import (
     publish_leaderboard,
     reset_leaderboard,
 )
+from anecbot.features.lifecycle.service import purge_expired_removed_guilds
 from anecbot.features.next.repository import last_published_at
 from anecbot.features.publisher.service import (
     publish_and_open_voting,
@@ -30,6 +31,13 @@ from anecbot.utils.time import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def _list_active_started_guilds(db: psycopg.AsyncConnection) -> list[Guild]:
+    """Return started guilds that are not in their removal grace period."""
+    return [
+        guild for guild in await Guild.list(db, started=1) if guild.removed_at is None
+    ]
 
 
 def is_publication_due(
@@ -78,7 +86,7 @@ async def check_publications(
     bot: discord.Client, db: psycopg.AsyncConnection, now: datetime
 ) -> int:
     """Check every started guild and trigger publication where due. Returns the count triggered."""
-    guilds = await Guild.list(db, started=1)
+    guilds = await _list_active_started_guilds(db)
     triggered = 0
     for guild in guilds:
         try:
@@ -103,7 +111,7 @@ async def check_reveals(
     bot: discord.Client, db: psycopg.AsyncConnection, now: datetime
 ) -> int:
     """Check every started guild and reveal anecdotes where due. Returns the total revealed."""
-    guilds = await Guild.list(db, started=1)
+    guilds = await _list_active_started_guilds(db)
     total = 0
     for guild in guilds:
         try:
@@ -216,7 +224,7 @@ async def check_leaderboard_resets(
     bot: discord.Client, db: psycopg.AsyncConnection, now: datetime
 ) -> int:
     """Check every started guild and reset the leaderboard where due. Returns the count triggered."""
-    guilds = await Guild.list(db, started=1)
+    guilds = await _list_active_started_guilds(db)
     triggered = 0
     for guild in guilds:
         try:
@@ -227,3 +235,10 @@ async def check_leaderboard_resets(
                 "Leaderboard reset check failed for guild %s", guild.guild_id
             )
     return triggered
+
+
+async def check_guild_grace_expirations(
+    db: psycopg.AsyncConnection, now: datetime
+) -> int:
+    """Purge every removed guild whose grace period has elapsed. Returns the count purged."""
+    return await purge_expired_removed_guilds(db, now)

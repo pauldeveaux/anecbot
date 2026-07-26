@@ -1,14 +1,19 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import cast
 
 import psycopg
 import discord
 
-from anecbot.features.lifecycle.repository import delete_all_guild_data
+from anecbot.features.lifecycle.repository import (
+    delete_all_guild_data,
+    list_guild_ids_past_grace,
+)
 from anecbot.models.guild import Guild
 
 logger = logging.getLogger(__name__)
+
+GUILD_REMOVAL_GRACE_PERIOD = timedelta(days=7)
 
 
 async def wipe_guild_data(db: psycopg.AsyncConnection, guild_id: int) -> None:
@@ -21,13 +26,49 @@ async def wipe_guild_data(db: psycopg.AsyncConnection, guild_id: int) -> None:
 async def purge_guild(db: psycopg.AsyncConnection, guild_id: int) -> None:
     """Delete the guild's config row, cascading to all its related data.
 
-    Called when the bot leaves a guild (kick, or the server itself is deleted): a stale
-    channel_id or other config left behind would otherwise make the guild's row keep matching
-    the batch loop's "started" checks after a later reinvite, without a valid channel to publish
-    into.
+    Called once a guild's removal grace period has elapsed: a stale channel_id or other config
+    left behind would otherwise make the guild's row keep matching the batch loop's "started"
+    checks after a later reinvite, without a valid channel to publish into.
     """
     await Guild.delete(db, guild_id)
-    logger.warning("Guild %s purged (bot removed from guild)", guild_id)
+    logger.warning("Guild %s purged (removal grace period elapsed)", guild_id)
+
+
+async def mark_guild_removed(
+    db: psycopg.AsyncConnection, guild_id: int, now: datetime
+) -> None:
+    """Flag the guild as removed, starting its grace period, without deleting its data.
+
+    No-op if the guild was never configured (no row exists yet), since there is nothing to keep
+    or purge in that case.
+    """
+    guild = await Guild.get(db, guild_id)
+    if guild is None:
+        return
+    await Guild.update(db, guild_id, removed_at=now.isoformat())
+    logger.warning("Guild %s removed (bot kicked, grace period started)", guild_id)
+
+
+async def restore_guild(db: psycopg.AsyncConnection, guild_id: int) -> None:
+    """Cancel a pending purge by clearing the guild's removed_at flag, if it was set."""
+    guild = await Guild.get(db, guild_id)
+    if guild is None or guild.removed_at is None:
+        return
+    await Guild.update(db, guild_id, removed_at=None)
+    logger.info("Guild %s restored (bot re-invited within grace period)", guild_id)
+
+
+async def purge_expired_removed_guilds(
+    db: psycopg.AsyncConnection,
+    now: datetime,
+    grace_period: timedelta = GUILD_REMOVAL_GRACE_PERIOD,
+) -> int:
+    """Purge every removed guild whose grace period has elapsed. Returns the count purged."""
+    cutoff = now - grace_period
+    guild_ids = await list_guild_ids_past_grace(db, cutoff.isoformat())
+    for guild_id in guild_ids:
+        await purge_guild(db, guild_id)
+    return len(guild_ids)
 
 
 async def start_game(
