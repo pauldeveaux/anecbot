@@ -1,6 +1,14 @@
+from datetime import datetime, timedelta
+
 import pytest
 
-from anecbot.features.lifecycle.service import purge_guild, wipe_guild_data
+from anecbot.features.lifecycle.service import (
+    mark_guild_removed,
+    purge_expired_removed_guilds,
+    purge_guild,
+    restore_guild,
+    wipe_guild_data,
+)
 from anecbot.models.anecdote import Anecdote
 from anecbot.models.enums import AnecdoteState
 from anecbot.models.guild import Guild
@@ -93,3 +101,83 @@ async def test_purge_guild_does_not_touch_other_guilds(db):
     assert await Guild.get(db, OTHER_GUILD_ID) is not None
     other_players = await Player.list(db, guild_id=OTHER_GUILD_ID)
     assert len(other_players) == 1
+
+
+@pytest.mark.asyncio
+async def test_mark_guild_removed_sets_removed_at_and_leaves_data_intact(db):
+    """Marking a guild removed flags it but keeps its config and data untouched."""
+    await Guild.upsert(db, GUILD_ID, started=1, channel_id=1)
+    await Player.upsert(db, GUILD_ID, AUTHOR_ID, can_submit=1)
+    now = datetime(2026, 7, 25, 10, 25, 59)
+
+    await mark_guild_removed(db, GUILD_ID, now)
+
+    guild = await Guild.get(db, GUILD_ID)
+    assert guild is not None
+    assert guild.removed_at == now.isoformat()
+    assert guild.started == 1
+    assert guild.channel_id == 1
+    assert await Player.list(db, guild_id=GUILD_ID) != []
+
+
+@pytest.mark.asyncio
+async def test_mark_guild_removed_noop_if_guild_never_configured(db):
+    """No row exists yet (bot kicked before any config command ran) — nothing to flag."""
+    await mark_guild_removed(db, GUILD_ID, datetime(2026, 7, 25, 10, 25, 59))
+
+    assert await Guild.get(db, GUILD_ID) is None
+
+
+@pytest.mark.asyncio
+async def test_restore_guild_clears_removed_at(db):
+    """Re-inviting within the grace period cancels the pending purge."""
+    await Guild.upsert(db, GUILD_ID, removed_at="2026-07-25T10:25:59")
+
+    await restore_guild(db, GUILD_ID)
+
+    guild = await Guild.get(db, GUILD_ID)
+    assert guild is not None
+    assert guild.removed_at is None
+
+
+@pytest.mark.asyncio
+async def test_restore_guild_noop_if_not_removed(db):
+    """A guild that was never removed is left untouched."""
+    await Guild.upsert(db, GUILD_ID, started=1)
+
+    await restore_guild(db, GUILD_ID)
+
+    guild = await Guild.get(db, GUILD_ID)
+    assert guild is not None
+    assert guild.started == 1
+
+
+@pytest.mark.asyncio
+async def test_restore_guild_noop_if_no_row(db):
+    """A brand-new guild with no row yet doesn't raise and stays absent."""
+    await restore_guild(db, GUILD_ID)
+
+    assert await Guild.get(db, GUILD_ID) is None
+
+
+@pytest.mark.asyncio
+async def test_purge_expired_removed_guilds_purges_only_past_the_grace_period(db):
+    """Guilds removed more than the grace period ago are purged; recent ones are kept."""
+    now = datetime(2026, 8, 1, 0, 0, 0)
+    expired_guild = GUILD_ID
+    recent_guild = OTHER_GUILD_ID
+    active_guild = 300
+    await Guild.upsert(
+        db, expired_guild, removed_at=(now - timedelta(days=8)).isoformat()
+    )
+    await Guild.upsert(
+        db, recent_guild, removed_at=(now - timedelta(days=6)).isoformat()
+    )
+    await Guild.upsert(db, active_guild, started=1)
+
+    purged = await purge_expired_removed_guilds(db, now, grace_period=timedelta(days=7))
+
+    assert purged == 1
+    assert await Guild.get(db, expired_guild) is None
+    assert await Guild.get(db, recent_guild) is not None
+    assert await Guild.get(db, active_guild) is not None

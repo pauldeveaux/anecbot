@@ -9,10 +9,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from anecbot.features.anecdote.service import backfill_migrated_target_labels
-from anecbot.features.lifecycle.service import purge_guild
+from anecbot.features.lifecycle.service import mark_guild_removed, restore_guild
 from anecbot.features.publisher.service import restore_active_views
 from anecbot.features.release_notes.service import announce_release_if_new
 from anecbot.features.scheduler.service import (
+    check_guild_grace_expirations,
     check_leaderboard_resets,
     check_publications,
     check_reveals,
@@ -74,16 +75,22 @@ def create_bot(settings: Settings) -> Bot:
 
     @bot.event
     async def on_guild_remove(guild: discord.Guild):
-        """Purge the guild's data once the bot is no longer a member."""
-        await purge_guild(bot.db, guild.id)
+        """Start the guild's removal grace period once the bot is no longer a member."""
+        await mark_guild_removed(bot.db, guild.id, utcnow())
+
+    @bot.event
+    async def on_guild_join(guild: discord.Guild):
+        """Cancel a pending purge if the bot is re-invited within the grace period."""
+        await restore_guild(bot.db, guild.id)
 
     @tasks.loop(minutes=1)
     async def batch_loop() -> None:
-        """Run one batch tick: publications, then reveals, then leaderboard resets."""
+        """Run one batch tick: publications, reveals, leaderboard resets, grace expirations."""
         try:
             await check_publications(bot, bot.db, utcnow())
             await check_reveals(bot, bot.db, utcnow())
             await check_leaderboard_resets(bot, bot.db, utcnow())
+            await check_guild_grace_expirations(bot.db, utcnow())
         except Exception:
             logger.exception("Batch tick failed")
 
