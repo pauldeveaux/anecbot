@@ -14,11 +14,13 @@ from anecbot.features.leaderboard.service import (
 from anecbot.features.lifecycle.service import purge_expired_removed_guilds
 from anecbot.features.next.repository import last_published_at
 from anecbot.features.publisher.service import (
+    finalize_revealed_anecdotes,
     publish_and_open_voting,
     recover_stuck_publications,
 )
+from anecbot.models.anecdote import Anecdote
 from anecbot.features.revealer.service import reveal_due_anecdotes
-from anecbot.models.enums import LeaderboardResetMode
+from anecbot.models.enums import AnecdoteState, LeaderboardResetMode
 from anecbot.models.guild import Guild
 from anecbot.utils.time import (
     UTC,
@@ -235,6 +237,52 @@ async def check_leaderboard_resets(
                 "Leaderboard reset check failed for guild %s", guild.guild_id
             )
     return triggered
+
+
+async def check_rating_grace_period_for_guild(
+    bot: discord.Client, db: psycopg.AsyncConnection, guild: Guild, now: datetime
+) -> int:
+    """Finalize REVEALED anecdotes whose rating grace period has expired. Returns count finalized."""
+    if not guild.started or guild.channel_id is None:
+        return 0
+
+    revealed = await Anecdote.list(
+        db, guild_id=guild.guild_id, state=AnecdoteState.REVEALED
+    )
+    expired = []
+    for anecdote in revealed:
+        if anecdote.revealed_at is None:
+            continue
+        revealed_at = datetime.fromisoformat(anecdote.revealed_at)
+        truncated = revealed_at.replace(second=0, microsecond=0)
+        deadline = truncated + timedelta(minutes=guild.rating_grace_period_minutes)
+        if now >= deadline:
+            expired.append(anecdote)
+
+    if expired:
+        logger.info(
+            "Rating grace period expired for %d anecdote(s) in guild %s",
+            len(expired),
+            guild.guild_id,
+        )
+        await finalize_revealed_anecdotes(bot, db, guild.guild_id)
+    return len(expired)
+
+
+async def check_rating_grace_periods(
+    bot: discord.Client, db: psycopg.AsyncConnection, now: datetime
+) -> int:
+    """Check every started guild and finalize expired rating grace periods."""
+    guilds = await _list_active_started_guilds(db)
+    total = 0
+    for guild in guilds:
+        try:
+            total += await check_rating_grace_period_for_guild(bot, db, guild, now)
+        except Exception:
+            logger.exception(
+                "Rating grace period check failed for guild %s", guild.guild_id
+            )
+    return total
 
 
 async def check_guild_grace_expirations(

@@ -37,6 +37,13 @@ async def _add_points(
     )
 
 
+async def adjust_points(
+    db: psycopg.AsyncConnection, guild_id: int, user_id: int, delta: int
+) -> None:
+    """Apply a point delta to a user's leaderboard entry (can be negative), floored at 0."""
+    await _add_points(db, guild_id, user_id, delta)
+
+
 async def award_points(
     db: psycopg.AsyncConnection,
     guild_id: int,
@@ -165,7 +172,8 @@ async def publish_leaderboard(
     discord_guild = bot.get_guild(guild_id)
     embed = build_leaderboard_embed(entries, players, discord_guild)
 
-    await channel.send(embed=embed)
+    message = await channel.send(embed=embed)
+    await Guild.upsert(db, guild_id, leaderboard_message_id=message.id)
 
 
 async def claim_leaderboard_reset_cycle(

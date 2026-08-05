@@ -9,3 +9,13 @@ async def claim_points_award(db: psycopg.AsyncConnection, anecdote_id: int) -> b
     )
     await db.commit()
     return cursor.rowcount > 0
+
+
+async def snapshot_ratings(db: psycopg.AsyncConnection, anecdote_id: int) -> None:
+    """Copy each quality vote's current rating into rating_at_reveal."""
+    await db.execute(
+        "UPDATE anecdote_quality_votes SET rating_at_reveal = rating "
+        "WHERE anecdote_id = %s",
+        (anecdote_id,),
+    )
+    await db.commit()

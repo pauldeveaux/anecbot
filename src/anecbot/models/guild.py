@@ -32,3 +32,5 @@ class Guild(Model):
     leaderboard_reset_in_progress: int = 0
     leaderboard_reset_published: int = 0
     removed_at: str | None = None
+    leaderboard_message_id: int | None = None
+    rating_grace_period_minutes: int = 30

@@ -90,14 +90,16 @@ async def test_record_quality_vote_rejected_when_not_published(db):
 
 
 @pytest.mark.asyncio
-async def test_record_quality_vote_rejected_when_revealed(db, anecdote):
-    """Rating a REVEALED anecdote is rejected — closes at the same time as the guess vote."""
+async def test_record_quality_vote_accepted_when_revealed(db, anecdote):
+    """Rating a REVEALED anecdote is accepted — grace period keeps quality votes open."""
     await Anecdote.update(db, anecdote.id, state="REVEALED")
 
     result = await record_quality_vote(db, anecdote.id, VOTER_ID, 4)
 
-    assert result == VoteResult.CLOSED
-    assert await QualityVote.get(db, anecdote.id, VOTER_ID) is None
+    assert result == VoteResult.RECORDED
+    vote = await QualityVote.get(db, anecdote.id, VOTER_ID)
+    assert vote is not None
+    assert vote.rating == 4
 
 
 @pytest.mark.asyncio

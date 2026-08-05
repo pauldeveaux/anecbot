@@ -16,3 +16,4 @@ class QualityVote(Model):
     rating: int = 0
     voted_at: str = ""
     guild_id: int = 0
+    rating_at_reveal: int | None = None

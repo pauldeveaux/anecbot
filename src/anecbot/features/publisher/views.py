@@ -47,6 +47,16 @@ class QualityRatingButton(discord.ui.Button):
         )
 
 
+class RatingOnlyView(discord.ui.View):
+    """Post-reveal view with only the 1-5 quality rating buttons (no MCQ guess)."""
+
+    def __init__(self, anecdote_id: int):
+        """Build the rating-only view for a revealed anecdote."""
+        super().__init__(timeout=None)
+        for rating in range(1, 6):
+            self.add_item(QualityRatingButton(anecdote_id, rating))
+
+
 class McqView(discord.ui.View):
     """MCQ select menu for guessing who/what an anecdote is about, plus a 1-5 quality rating."""
 
