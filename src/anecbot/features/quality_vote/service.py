@@ -13,7 +13,10 @@ async def record_quality_vote(
 ) -> VoteResult:
     """Record a 1-5 quality rating for the anecdote, closing at the same time as the guess vote."""
     anecdote = await Anecdote.get(db, anecdote_id)
-    if anecdote is None or anecdote.state != AnecdoteState.PUBLISHED:
+    if anecdote is None or anecdote.state not in (
+        AnecdoteState.PUBLISHED,
+        AnecdoteState.REVEALED,
+    ):
         return VoteResult.CLOSED
 
     if voter_id == anecdote.author_id:

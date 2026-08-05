@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 
 from anecbot.features.anecdote.service import create_anecdote, get_correct_choice
+from anecbot.features.publisher.views import RatingOnlyView
 from anecbot.features.revealer.service import (
     build_reveal_embed,
     get_due_reveals,
@@ -297,7 +298,8 @@ async def test_reveal_anecdote_transitions_to_revealed(db, players):
     result = await reveal_anecdote(cast(discord.Client, bot), db, anecdote)
 
     assert result.state == "REVEALED"
-    assert message.edit_kwargs == {"view": None}
+    assert message.edit_kwargs is not None
+    assert isinstance(message.edit_kwargs["view"], RatingOnlyView)
     assert message.reply_embed is not None
     content_field = message.reply_embed.fields[0]
     assert content_field.value == with_blank_lines("Un truc")
@@ -499,6 +501,85 @@ async def test_reveal_due_anecdotes_publishes_leaderboard_once(db, players):
 
     assert len(revealed) == 2
     assert len(channel.sent_embeds) == 1
+
+
+def test_build_reveal_embed_strikethrough_changed_ratings():
+    """Changed ratings since reveal are shown with strikethrough old value."""
+    anecdote = Anecdote(id=1, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="Un truc")
+    choices = [
+        AnecdoteChoice(id=1, anecdote_id=1, label="Cible", is_correct=1),
+    ]
+    votes = [Vote(anecdote_id=1, user_id=VOTER_ID, voted_for_id=1)]
+    quality_votes = [
+        QualityVote(anecdote_id=1, user_id=VOTER_ID, rating=5, rating_at_reveal=2),
+    ]
+    players = {
+        AUTHOR_ID: Player(guild_id=GUILD_ID, user_id=AUTHOR_ID),
+        VOTER_ID: Player(guild_id=GUILD_ID, user_id=VOTER_ID),
+    }
+    guild = _FakeGuild(GUILD_ID, {VOTER_ID: _FakeMember("Votant")})
+
+    embed = build_reveal_embed(
+        anecdote,
+        votes,
+        quality_votes,
+        players,
+        cast(discord.Guild, guild),
+        choices,
+        original_ratings={VOTER_ID: 2},
+    )
+
+    votes_field = next(f for f in embed.fields if f.name == "🗳️ Votes")
+    assert "~~2/5~~ 5/5" in (votes_field.value or "")
+    average_field = next(f for f in embed.fields if f.name == "⭐ Note moyenne")
+    assert "~~2.0/5~~" in (average_field.value or "")
+    assert "5.0/5" in (average_field.value or "")
+
+
+def test_build_reveal_embed_no_strikethrough_when_unchanged():
+    """Ratings unchanged since reveal are shown normally, no strikethrough."""
+    anecdote = Anecdote(id=1, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="Un truc")
+    choices = [
+        AnecdoteChoice(id=1, anecdote_id=1, label="Cible", is_correct=1),
+    ]
+    votes = [Vote(anecdote_id=1, user_id=VOTER_ID, voted_for_id=1)]
+    quality_votes = [
+        QualityVote(anecdote_id=1, user_id=VOTER_ID, rating=3, rating_at_reveal=3),
+    ]
+    players = {
+        AUTHOR_ID: Player(guild_id=GUILD_ID, user_id=AUTHOR_ID),
+        VOTER_ID: Player(guild_id=GUILD_ID, user_id=VOTER_ID),
+    }
+    guild = _FakeGuild(GUILD_ID, {VOTER_ID: _FakeMember("Votant")})
+
+    embed = build_reveal_embed(
+        anecdote,
+        votes,
+        quality_votes,
+        players,
+        cast(discord.Guild, guild),
+        choices,
+        original_ratings={VOTER_ID: 3},
+    )
+
+    votes_field = next(f for f in embed.fields if f.name == "🗳️ Votes")
+    assert "~~" not in (votes_field.value or "")
+    assert "⭐ 3/5" in (votes_field.value or "")
+
+
+@pytest.mark.asyncio
+async def test_reveal_anecdote_snapshots_ratings(db, players):
+    """Reveal copies each quality vote's current rating into rating_at_reveal."""
+    anecdote = await _published_anecdote(db, "2026-07-13T15:00:00")
+    await QualityVote.upsert(db, anecdote.id, VOTER_ID, rating=4, guild_id=GUILD_ID)
+    channel = _FakeChannel({999: _FakeMessage(999)})
+    bot = _FakeBot({CHANNEL_ID: channel}, guild=_FakeGuild(GUILD_ID))
+
+    await reveal_anecdote(cast(discord.Client, bot), db, anecdote)
+
+    qv = await QualityVote.get(db, anecdote.id, VOTER_ID)
+    assert qv is not None
+    assert qv.rating_at_reveal == 4
 
 
 @pytest.mark.asyncio

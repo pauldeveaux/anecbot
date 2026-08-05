@@ -26,3 +26,4 @@ class Anecdote(Model):
     anecdote_message_id: int | None = None
     reveal_message_id: int | None = None
     points_awarded: int = 0
+    revealed_at: str | None = None

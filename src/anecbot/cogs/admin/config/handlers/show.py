@@ -50,6 +50,11 @@ def build_config_embed(
     )
     embed.add_field(name="Limite quotidienne", value=daily_limit, inline=True)
     embed.add_field(
+        name="Grâce notes",
+        value=f"{guild.rating_grace_period_minutes} min",
+        inline=True,
+    )
+    embed.add_field(
         name="Fréquence de reset du leaderboard",
         value=LEADERBOARD_RESET_MODE_LABELS[guild.leaderboard_reset_mode],
         inline=True,
