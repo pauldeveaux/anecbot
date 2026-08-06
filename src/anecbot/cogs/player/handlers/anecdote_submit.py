@@ -61,7 +61,7 @@ async def _run_media_collection(
     collect_view = _MediaCollectView()
     await interaction.response.edit_message(
         content=(
-            "📎 Envoie une image en pièce jointe.\n"
+            "📎 Envoie ton image directement dans un message ici.\n"
             "Clique sur ✅ Terminé si tu ne veux pas en ajouter."
         ),
         embed=None,
@@ -115,7 +115,7 @@ async def _run_media_collection(
 
         if not added:
             await sendable.send(
-                "❌ Je n'ai pas compris — envoie une image en pièce jointe, "
+                "❌ Je n'ai pas compris — envoie ton image directement dans un message, "
                 "ou clique sur ✅ Terminé.",
                 view=collect_view,
             )

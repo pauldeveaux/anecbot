@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import cast
 from zoneinfo import ZoneInfo
 
@@ -8,8 +8,9 @@ import discord
 
 from anecbot.features.anecdote.service import get_choices
 from anecbot.features.leaderboard.service import award_points, publish_leaderboard
+from anecbot.features.publisher.views import RatingOnlyView
 from anecbot.features.quality_vote.service import quality_bonus
-from anecbot.features.revealer.repository import claim_points_award
+from anecbot.features.revealer.repository import claim_points_award, snapshot_ratings
 from anecbot.models.anecdote import Anecdote
 from anecbot.models.anecdote_choice import AnecdoteChoice
 from anecbot.models.enums import AnecdoteState
@@ -19,11 +20,26 @@ from anecbot.models.quality_vote import QualityVote
 from anecbot.models.vote import Vote
 from anecbot.utils.player import display_name
 from anecbot.utils.text import ZERO_WIDTH_SPACE, with_blank_lines
-from anecbot.utils.time import next_reveal_datetime, parse_days_off
+from anecbot.utils.time import next_reveal_datetime, parse_days_off, utcnow
 
 logger = logging.getLogger(__name__)
 
 MAX_VOTES_FIELD_LENGTH = 1000  # stay under Discord's 1024-char embed field value limit
+
+
+def _format_rating(
+    rating: int | None,
+    user_id: int,
+    original_ratings: dict[int, int] | None,
+) -> str | None:
+    """Format a rating with optional strikethrough when it changed since reveal."""
+    if rating is None:
+        return None
+    if original_ratings is not None and user_id in original_ratings:
+        old = original_ratings[user_id]
+        if old != rating:
+            return f"⭐ ~~{old}/5~~ {rating}/5"
+    return f"⭐ {rating}/5"
 
 
 async def get_due_reveals(
@@ -61,6 +77,8 @@ def build_reveal_embed(
     players: dict[int, Player],
     discord_guild: discord.Guild | None,
     choices: list[AnecdoteChoice],
+    original_ratings: dict[int, int] | None = None,
+    grace_deadline: datetime | None = None,
 ) -> discord.Embed:
     """Build the embed showing the anecdote's content, votes summary, and spoiler answer.
 
@@ -88,14 +106,16 @@ def build_reveal_embed(
         voter_name = display_name(voter, discord_guild) if voter else str(user_id)
         vote = vote_by_user.get(user_id)
         rating = rating_by_user.get(user_id)
+        rating_text = _format_rating(rating, user_id, original_ratings)
         if vote is not None:
             guessed_name = choice_labels.get(vote.voted_for_id, str(vote.voted_for_id))
             mark = "✅" if vote.voted_for_id == correct_value else "❌"
             line = f"{mark} {voter_name} → {guessed_name}"
-            if rating is not None:
-                line += f" · ⭐ {rating}/5"
+            if rating_text is not None:
+                line += f" · {rating_text}"
         else:
-            line = f"{voter_name} · ⭐ {rating}/5"
+            assert rating_text is not None
+            line = f"{voter_name} · {rating_text}"
         lines.append(line)
 
     if lines:
@@ -119,10 +139,41 @@ def build_reveal_embed(
     if ratings:
         average = sum(ratings) / len(ratings)
         bonus = quality_bonus(ratings)
-        average_value = (
-            f"{average:.1f}/5 ({len(ratings)} vote(s)) → {bonus:+d} pt(s) auteur"
-        )
+        if original_ratings is not None:
+            old_ratings_list = [
+                original_ratings[qv.user_id]
+                for qv in quality_votes
+                if qv.user_id in original_ratings
+            ]
+            old_average = (
+                sum(old_ratings_list) / len(old_ratings_list)
+                if old_ratings_list
+                else None
+            )
+            old_bonus = quality_bonus(old_ratings_list)
+            if old_bonus != bonus and old_average is not None:
+                average_value = (
+                    f"~~{old_average:.1f}/5~~ {average:.1f}/5 "
+                    f"({len(ratings)} vote(s)) → "
+                    f"~~{old_bonus:+d}~~ {bonus:+d} pt(s) auteur"
+                )
+            else:
+                average_value = f"{average:.1f}/5 ({len(ratings)} vote(s)) → {bonus:+d} pt(s) auteur"
+        else:
+            average_value = (
+                f"{average:.1f}/5 ({len(ratings)} vote(s)) → {bonus:+d} pt(s) auteur"
+            )
         embed.add_field(name="⭐ Note moyenne", value=average_value, inline=False)
+
+    if grace_deadline is not None:
+        from anecbot.utils.time import DISCORD_RELATIVE
+
+        unix = int(grace_deadline.replace(tzinfo=timezone.utc).timestamp())
+        embed.add_field(
+            name="⏳ Notes modifiables",
+            value=f"Jusqu'à <t:{unix}:{DISCORD_RELATIVE}>",
+            inline=False,
+        )
 
     return embed
 
@@ -158,6 +209,7 @@ async def reveal_anecdote(
     if anecdote.state == AnecdoteState.PUBLISHED:
         await message.edit(view=None)
         if await claim_points_award(db, anecdote.id):
+            await snapshot_ratings(db, anecdote.id)
             await award_points(
                 db,
                 anecdote.guild_id,
@@ -170,13 +222,23 @@ async def reveal_anecdote(
         logger.info("Anecdote %s revealed for guild %s", anecdote.id, anecdote.guild_id)
 
     if anecdote.reveal_message_id is None:
+        grace_deadline = utcnow() + timedelta(minutes=guild.rating_grace_period_minutes)
         embed = build_reveal_embed(
-            anecdote, votes, quality_votes, players, discord_guild, choices
+            anecdote,
+            votes,
+            quality_votes,
+            players,
+            discord_guild,
+            choices,
+            grace_deadline=grace_deadline,
         )
-        reply = await message.reply(embed=embed)
+        rating_view = RatingOnlyView(anecdote.id)
+        reply = await channel.send(embed=embed, view=rating_view, reference=message)
         anecdote = await Anecdote.update(db, anecdote.id, reveal_message_id=reply.id)
 
-    return await Anecdote.update(db, anecdote.id, state=AnecdoteState.REVEALED)
+    return await Anecdote.update(
+        db, anecdote.id, state=AnecdoteState.REVEALED, revealed_at=utcnow().isoformat()
+    )
 
 
 async def reveal_due_anecdotes(

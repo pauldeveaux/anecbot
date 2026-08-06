@@ -16,6 +16,7 @@ DEFAULT_GUILD_CONFIG: dict[str, object] = {
     "leaderboard_reset_anchor": None,
     "leaderboard_reset_time": "00:00",
     "daily_limit": 0,
+    "rating_grace_period_minutes": 30,
     "started": 0,
 }
 

@@ -10,6 +10,7 @@ from anecbot.features.lifecycle.service import (
     wipe_guild_data,
 )
 from anecbot.models.anecdote import Anecdote
+from anecbot.models.anecdote_choice_label import AnecdoteChoiceLabel
 from anecbot.models.enums import AnecdoteState
 from anecbot.models.guild import Guild
 from anecbot.models.leaderboard import LeaderboardEntry
@@ -25,7 +26,7 @@ VOTER_ID = 3
 
 @pytest.mark.asyncio
 async def test_wipe_guild_data_clears_everything_and_stops_game(db):
-    """Votes, anecdotes, leaderboard entries, and players are all deleted; the game stops."""
+    """Votes, anecdotes, leaderboard entries, players, and choice labels are all deleted."""
     await Guild.upsert(db, GUILD_ID, started=1, started_at="2026-01-01T00:00:00")
     await Player.upsert(db, GUILD_ID, AUTHOR_ID, can_submit=1)
     await Player.upsert(db, GUILD_ID, TARGET_ID, can_be_target=1)
@@ -38,6 +39,7 @@ async def test_wipe_guild_data_clears_everything_and_stops_game(db):
     )
     await Vote.upsert(db, anecdote.id, VOTER_ID, voted_for_id=TARGET_ID)
     await LeaderboardEntry.upsert(db, GUILD_ID, AUTHOR_ID, points=5)
+    label = await AnecdoteChoiceLabel.create(db, guild_id=GUILD_ID, label="Cible")
 
     await wipe_guild_data(db, GUILD_ID)
 
@@ -45,6 +47,7 @@ async def test_wipe_guild_data_clears_everything_and_stops_game(db):
     assert await Player.list(db, guild_id=GUILD_ID) == []
     assert await LeaderboardEntry.list(db, guild_id=GUILD_ID) == []
     assert await Vote.list(db, anecdote_id=anecdote.id) == []
+    assert await AnecdoteChoiceLabel.get(db, label.id) is None
     guild = await Guild.get(db, GUILD_ID)
     assert guild is not None
     assert guild.started == 0
@@ -66,7 +69,8 @@ async def test_wipe_guild_data_does_not_touch_other_guilds(db):
 
 @pytest.mark.asyncio
 async def test_purge_guild_deletes_the_guild_row_and_everything_linked_to_it(db):
-    """Deleting the guild row cascades to votes, anecdotes, leaderboard entries, and players."""
+    """Deleting the guild row cascades to votes, anecdotes, leaderboard entries, players, and
+    choice labels."""
     await Guild.upsert(db, GUILD_ID, started=1, started_at="2026-01-01T00:00:00")
     await Player.upsert(db, GUILD_ID, AUTHOR_ID, can_submit=1)
     await Player.upsert(db, GUILD_ID, TARGET_ID, can_be_target=1)
@@ -79,6 +83,7 @@ async def test_purge_guild_deletes_the_guild_row_and_everything_linked_to_it(db)
     )
     await Vote.upsert(db, anecdote.id, VOTER_ID, voted_for_id=TARGET_ID)
     await LeaderboardEntry.upsert(db, GUILD_ID, AUTHOR_ID, points=5)
+    label = await AnecdoteChoiceLabel.create(db, guild_id=GUILD_ID, label="Cible")
 
     await purge_guild(db, GUILD_ID)
 
@@ -87,6 +92,7 @@ async def test_purge_guild_deletes_the_guild_row_and_everything_linked_to_it(db)
     assert await Player.list(db, guild_id=GUILD_ID) == []
     assert await LeaderboardEntry.list(db, guild_id=GUILD_ID) == []
     assert await Vote.list(db, anecdote_id=anecdote.id) == []
+    assert await AnecdoteChoiceLabel.get(db, label.id) is None
 
 
 @pytest.mark.asyncio

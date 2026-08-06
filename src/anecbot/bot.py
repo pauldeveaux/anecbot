@@ -16,6 +16,7 @@ from anecbot.features.scheduler.service import (
     check_guild_grace_expirations,
     check_leaderboard_resets,
     check_publications,
+    check_rating_grace_periods,
     check_reveals,
 )
 from anecbot.utils.config import Settings
@@ -85,10 +86,11 @@ def create_bot(settings: Settings) -> Bot:
 
     @tasks.loop(minutes=1)
     async def batch_loop() -> None:
-        """Run one batch tick: publications, reveals, leaderboard resets, grace expirations."""
+        """Run one batch tick: reveals, publications, leaderboard resets, grace expirations."""
         try:
-            await check_publications(bot, bot.db, utcnow())
             await check_reveals(bot, bot.db, utcnow())
+            await check_rating_grace_periods(bot, bot.db, utcnow())
+            await check_publications(bot, bot.db, utcnow())
             await check_leaderboard_resets(bot, bot.db, utcnow())
             await check_guild_grace_expirations(bot.db, utcnow())
         except Exception:
@@ -113,7 +115,11 @@ def create_bot(settings: Settings) -> Bot:
         """Initialize the database, load cogs, and start background tasks."""
         if sys.platform == "win32":
             asyncio.ensure_future(_windows_ctrl_c_wakeup())
-        bot.db = await init_db(settings.database_url, Path(settings.migrations_dir))
+        bot.db = await init_db(
+            settings.database_url,
+            Path(settings.migrations_dir),
+            Path(settings.backup_dir),
+        )
         logger.info("Database initialized")
         await bot.load_extension("anecbot.cogs")
         logger.info("Cogs loaded")

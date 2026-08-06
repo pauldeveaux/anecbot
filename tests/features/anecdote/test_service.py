@@ -20,7 +20,6 @@ from anecbot.features.anecdote.service import (
     update_content,
 )
 from anecbot.models.anecdote import Anecdote
-from anecbot.models.anecdote_choice import AnecdoteChoice
 from anecbot.models.anecdote_media import AnecdoteMedia
 from anecbot.models.guild import Guild
 from anecbot.models.player import Player
@@ -459,58 +458,46 @@ class _FakeBot:
 @pytest.mark.asyncio
 async def test_backfill_resolves_numeric_labels_to_display_names(db, players):
     """A purely-numeric label matching a cached member is replaced by their display name."""
-    anecdote = await Anecdote.create(
-        db, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="x"
-    )
-    choice = await AnecdoteChoice.create(
-        db, anecdote_id=anecdote.id, label=str(TARGET_ID), is_correct=1
+    anecdote = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "x", target_label=str(TARGET_ID), choice_labels=[]
     )
     bot = _FakeBot(_FakeGuild({TARGET_ID: _FakeMember("Cible")}))
 
     resolved = await backfill_migrated_target_labels(cast(discord.Client, bot), db)
 
     assert resolved == 1
-    updated = await AnecdoteChoice.get(db, choice.id)
-    assert updated is not None
-    assert updated.label == "Cible"
+    correct = await get_correct_choice(db, anecdote.id)
+    assert correct.label == "Cible"
 
 
 @pytest.mark.asyncio
 async def test_backfill_skips_unresolvable_numeric_labels(db, players):
     """A numeric label with no matching cached member is left untouched."""
-    anecdote = await Anecdote.create(
-        db, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="x"
-    )
-    choice = await AnecdoteChoice.create(
-        db, anecdote_id=anecdote.id, label=str(TARGET_ID), is_correct=1
+    anecdote = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "x", target_label=str(TARGET_ID), choice_labels=[]
     )
     bot = _FakeBot(_FakeGuild({}))
 
     resolved = await backfill_migrated_target_labels(cast(discord.Client, bot), db)
 
     assert resolved == 0
-    updated = await AnecdoteChoice.get(db, choice.id)
-    assert updated is not None
-    assert updated.label == str(TARGET_ID)
+    correct = await get_correct_choice(db, anecdote.id)
+    assert correct.label == str(TARGET_ID)
 
 
 @pytest.mark.asyncio
 async def test_backfill_ignores_non_numeric_labels(db, players):
     """A regular free-text label (custom target or already-resolved name) is left untouched."""
-    anecdote = await Anecdote.create(
-        db, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="x"
-    )
-    choice = await AnecdoteChoice.create(
-        db, anecdote_id=anecdote.id, label="Le stagiaire", is_correct=1
+    anecdote = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "x", target_label="Le stagiaire", choice_labels=[]
     )
     bot = _FakeBot(_FakeGuild({TARGET_ID: _FakeMember("Cible")}))
 
     resolved = await backfill_migrated_target_labels(cast(discord.Client, bot), db)
 
     assert resolved == 0
-    updated = await AnecdoteChoice.get(db, choice.id)
-    assert updated is not None
-    assert updated.label == "Le stagiaire"
+    correct = await get_correct_choice(db, anecdote.id)
+    assert correct.label == "Le stagiaire"
 
 
 @pytest.mark.asyncio
@@ -518,21 +505,64 @@ async def test_backfill_also_resolves_revealed_anecdotes(db, players):
     """REVEALED anecdotes are still fixed in storage — a startup race can reveal one before this
     runs, leaving its choices with raw ids forever otherwise; rewriting them doesn't touch the
     Discord message already sent, only the stored data."""
-    anecdote = await Anecdote.create(
-        db, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="x"
+    anecdote = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "x", target_label=str(TARGET_ID), choice_labels=[]
     )
     await Anecdote.update(db, anecdote.id, state="REVEALED")
-    choice = await AnecdoteChoice.create(
-        db, anecdote_id=anecdote.id, label=str(TARGET_ID), is_correct=1
+    bot = _FakeBot(_FakeGuild({TARGET_ID: _FakeMember("Cible")}))
+
+    resolved = await backfill_migrated_target_labels(cast(discord.Client, bot), db)
+
+    assert resolved == 1
+    correct = await get_correct_choice(db, anecdote.id)
+    assert correct.label == "Cible"
+
+
+@pytest.mark.asyncio
+async def test_backfill_resolves_shared_label_once_for_every_anecdote(db, players):
+    """The same numeric label reused across anecdotes (now interned) is fixed by one pass.
+
+    resolved counts distinct labels fixed, not choice rows — one resolve here must still fix
+    both anecdotes' choices, since they share the same underlying label row.
+    """
+    first = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "x", target_label=str(TARGET_ID), choice_labels=[]
+    )
+    second = await create_anecdote(
+        db,
+        GUILD_ID,
+        AUTHOR_ID,
+        "y",
+        target_label="Autre",
+        choice_labels=[str(TARGET_ID)],
     )
     bot = _FakeBot(_FakeGuild({TARGET_ID: _FakeMember("Cible")}))
 
     resolved = await backfill_migrated_target_labels(cast(discord.Client, bot), db)
 
     assert resolved == 1
-    updated = await AnecdoteChoice.get(db, choice.id)
-    assert updated is not None
-    assert updated.label == "Cible"
+    assert (await get_correct_choice(db, first.id)).label == "Cible"
+    second_labels = {c.label for c in await get_choices(db, second.id)}
+    assert "Cible" in second_labels
+
+
+@pytest.mark.asyncio
+async def test_backfill_merges_into_existing_label_on_collision(db, players):
+    """A resolved display name colliding with a label already stored merges into it instead of
+    violating the (guild_id, label) uniqueness constraint."""
+    numeric = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "x", target_label=str(TARGET_ID), choice_labels=[]
+    )
+    custom = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "y", target_label="Cible", choice_labels=[]
+    )
+    bot = _FakeBot(_FakeGuild({TARGET_ID: _FakeMember("Cible")}))
+
+    resolved = await backfill_migrated_target_labels(cast(discord.Client, bot), db)
+
+    assert resolved == 1
+    assert (await get_correct_choice(db, numeric.id)).label == "Cible"
+    assert (await get_correct_choice(db, custom.id)).label == "Cible"
 
 
 class _FakeResponse:
@@ -673,17 +703,13 @@ async def test_resolve_media_urls_preserves_order_and_skips_in_place():
 @pytest.mark.asyncio
 async def test_backfill_skips_guild_bot_has_left(db, players):
     """No lookup is attempted for a guild the bot is no longer in."""
-    anecdote = await Anecdote.create(
-        db, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="x"
-    )
-    choice = await AnecdoteChoice.create(
-        db, anecdote_id=anecdote.id, label=str(TARGET_ID), is_correct=1
+    anecdote = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "x", target_label=str(TARGET_ID), choice_labels=[]
     )
     bot = _FakeBot(None)
 
     resolved = await backfill_migrated_target_labels(cast(discord.Client, bot), db)
 
     assert resolved == 0
-    updated = await AnecdoteChoice.get(db, choice.id)
-    assert updated is not None
-    assert updated.label == str(TARGET_ID)
+    correct = await get_correct_choice(db, anecdote.id)
+    assert correct.label == str(TARGET_ID)

@@ -8,11 +8,22 @@ import psycopg
 import discord
 
 from anecbot.features.anecdote.service import get_choices, get_media, resolve_media_urls
-from anecbot.features.publisher.views import McqView
+from anecbot.features.leaderboard.service import (
+    adjust_points,
+    build_leaderboard_embed,
+)
+from anecbot.features.publisher.views import McqView, RatingOnlyView
+from anecbot.features.quality_vote.service import quality_bonus
+from anecbot.features.revealer.repository import snapshot_ratings
+from anecbot.features.revealer.service import build_reveal_embed
 from anecbot.features.selector.service import select_pending_anecdote
 from anecbot.models.anecdote import Anecdote
 from anecbot.models.enums import AnecdoteState
 from anecbot.models.guild import Guild
+from anecbot.models.leaderboard import LeaderboardEntry
+from anecbot.models.player import Player
+from anecbot.models.quality_vote import QualityVote
+from anecbot.models.vote import Vote
 from anecbot.utils.text import ZERO_WIDTH_SPACE, with_blank_lines
 from anecbot.utils.time import (
     discord_timestamp_full_relative,
@@ -149,6 +160,82 @@ async def finish_publishing(
     )
 
 
+async def finalize_revealed_anecdotes(
+    bot: discord.Client, db: psycopg.AsyncConnection, guild_id: int
+) -> None:
+    """Close rating grace period on all REVEALED anecdotes and update scores if needed."""
+    guild = await Guild.get(db, guild_id)
+    if guild is None or guild.channel_id is None:
+        return
+
+    channel = cast("discord.abc.Messageable | None", bot.get_channel(guild.channel_id))
+    if channel is None:
+        return
+
+    revealed = await Anecdote.list(db, guild_id=guild_id, state=AnecdoteState.REVEALED)
+    any_bonus_changed = False
+    discord_guild = bot.get_guild(guild_id)
+
+    for anecdote in revealed:
+        quality_votes = await QualityVote.list(db, anecdote_id=anecdote.id)
+        current_ratings = [qv.rating for qv in quality_votes]
+        original_ratings = [
+            qv.rating_at_reveal
+            for qv in quality_votes
+            if qv.rating_at_reveal is not None
+        ]
+        current_bonus = quality_bonus(current_ratings)
+        original_bonus = quality_bonus(original_ratings)
+
+        if current_bonus != original_bonus:
+            any_bonus_changed = True
+            await adjust_points(
+                db, guild_id, anecdote.author_id, current_bonus - original_bonus
+            )
+
+        if anecdote.reveal_message_id is not None:
+            try:
+                reveal_msg = await channel.fetch_message(anecdote.reveal_message_id)
+                votes = await Vote.list(db, anecdote_id=anecdote.id)
+                players = {
+                    p.user_id: p for p in await Player.list(db, guild_id=guild_id)
+                }
+                choices = await get_choices(db, anecdote.id)
+                original_map = {
+                    qv.user_id: qv.rating_at_reveal
+                    for qv in quality_votes
+                    if qv.rating_at_reveal is not None
+                }
+                embed = build_reveal_embed(
+                    anecdote,
+                    votes,
+                    quality_votes,
+                    players,
+                    discord_guild,
+                    choices,
+                    original_ratings=original_map,
+                )
+                await reveal_msg.edit(embed=embed, view=None)
+            except discord.NotFound:
+                pass
+
+        await snapshot_ratings(db, anecdote.id)
+        await Anecdote.update(db, anecdote.id, revealed_at=None)
+
+    if any_bonus_changed and guild.leaderboard_message_id is not None:
+        try:
+            lb_msg = await channel.fetch_message(guild.leaderboard_message_id)
+            entries = await LeaderboardEntry.list(db, guild_id=guild_id)
+            if entries:
+                players = {
+                    p.user_id: p for p in await Player.list(db, guild_id=guild_id)
+                }
+                lb_embed = build_leaderboard_embed(entries, players, discord_guild)
+                await lb_msg.edit(embed=lb_embed)
+        except discord.NotFound:
+            pass
+
+
 async def publish_and_open_voting(
     bot: discord.Client, db: psycopg.AsyncConnection, guild_id: int
 ) -> Anecdote | None:
@@ -237,3 +324,20 @@ async def restore_active_views(
         restored += 1
 
     logger.info("Restored %d/%d MCQ view(s)", restored, len(published))
+
+    revealed = await Anecdote.list(db, state=AnecdoteState.REVEALED)
+    restored_rating = 0
+    for anecdote in revealed:
+        if anecdote.reveal_message_id is None:
+            continue
+        guild = await Guild.get(db, anecdote.guild_id)
+        if guild is None or guild.channel_id is None:
+            continue
+        if bot.get_guild(anecdote.guild_id) is None:
+            continue
+
+        view = RatingOnlyView(anecdote.id)
+        bot.add_view(view, message_id=anecdote.reveal_message_id)
+        restored_rating += 1
+
+    logger.info("Restored %d/%d rating view(s)", restored_rating, len(revealed))

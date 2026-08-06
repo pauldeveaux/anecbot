@@ -5,6 +5,8 @@ from typing import LiteralString, cast
 
 import psycopg
 
+from anecbot.models.backup import backup_database
+
 logger = logging.getLogger(__name__)
 
 
@@ -33,21 +35,28 @@ async def _get_version(db: psycopg.AsyncConnection) -> int:
     return int(rows[0][0])
 
 
-async def run_migrations(db: psycopg.AsyncConnection, migrations_dir: Path) -> None:
-    """Apply pending SQL migrations from migrations_dir in order."""
+async def _pending_migration_files(
+    db: psycopg.AsyncConnection, migrations_dir: Path
+) -> list[Path]:
+    """Return migration files not yet applied, in order."""
     await _ensure_schema_version_table(db)
     current_version = await _get_version(db)
 
-    migration_files = sorted(
+    return sorted(
         f
         for f in migrations_dir.iterdir()
-        if f.is_file() and _parse_migration_number(f.name) is not None
+        if f.is_file()
+        and (number := _parse_migration_number(f.name)) is not None
+        and number > current_version
     )
+
+
+async def run_migrations(db: psycopg.AsyncConnection, migrations_dir: Path) -> None:
+    """Apply pending SQL migrations from migrations_dir in order."""
+    migration_files = await _pending_migration_files(db, migrations_dir)
 
     for migration_file in migration_files:
         migration_number = _parse_migration_number(migration_file.name)
-        if migration_number is not None and migration_number <= current_version:
-            continue
 
         logger.info("Applying migration %s", migration_file.name)
         sql = migration_file.read_text()
@@ -68,10 +77,18 @@ async def run_migrations(db: psycopg.AsyncConnection, migrations_dir: Path) -> N
     logger.info("Database at version %d", final_version)
 
 
-async def init_db(database_url: str, migrations_dir: Path) -> psycopg.AsyncConnection:
-    """Open a PostgreSQL connection and run pending migrations."""
+async def init_db(
+    database_url: str, migrations_dir: Path, backup_dir: Path
+) -> psycopg.AsyncConnection:
+    """Open a PostgreSQL connection, back up the database if migrations are pending, then apply them."""
     db = await psycopg.AsyncConnection.connect(database_url, autocommit=False)
-    await run_migrations(db, migrations_dir)
+    try:
+        if await _pending_migration_files(db, migrations_dir):
+            await backup_database(database_url, backup_dir)
+        await run_migrations(db, migrations_dir)
+    except BaseException:
+        await db.close()
+        raise
     return db
 
 

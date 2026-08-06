@@ -12,6 +12,7 @@ from anecbot.cogs.admin.config.handlers import (
     leaderboard_reset_mode,
     leaderboard_reset_time,
     publish_time,
+    rating_grace_period,
     reset,
     reveal_interval,
     reveal_time,
@@ -147,6 +148,19 @@ class ConfigCog(AdminCog):
     async def config_daily_limit(self, interaction: discord.Interaction, n: int):
         """Set the daily submission limit per person."""
         await daily_limit.handle(interaction, n)
+
+    @config.command(
+        name="rating-grace-period",
+        description="Définir la durée de la période de grâce pour noter après la révélation",
+    )
+    @app_commands.describe(
+        minutes="Nombre de minutes après la révélation pour changer sa note (0 = pas de grâce)"
+    )
+    async def config_rating_grace_period(
+        self, interaction: discord.Interaction, minutes: int
+    ):
+        """Set the rating grace period in minutes after reveal."""
+        await rating_grace_period.handle(interaction, minutes)
 
     @config.command(
         name="timezone",
