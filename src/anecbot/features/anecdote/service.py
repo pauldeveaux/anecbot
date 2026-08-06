@@ -7,10 +7,15 @@ import psycopg
 from anecbot.features.anecdote.repository import (
     count_created_today,
     delete_pending_by_author,
+    get_or_create_label_id,
     has_any_for_user,
+    insert_choice,
+    list_choices,
+    repoint_label,
 )
 from anecbot.models.anecdote import Anecdote
 from anecbot.models.anecdote_choice import AnecdoteChoice
+from anecbot.models.anecdote_choice_label import AnecdoteChoiceLabel
 from anecbot.models.anecdote_media import AnecdoteMedia
 from anecbot.models.enums import AnecdoteState
 from anecbot.models.guild import Guild
@@ -52,13 +57,11 @@ async def create_anecdote(
     anecdote = await Anecdote.create(
         db, guild_id=guild_id, author_id=author_id, content=content
     )
-    await AnecdoteChoice.create(
-        db, anecdote_id=anecdote.id, label=target_label, is_correct=1
-    )
+    target_label_id = await get_or_create_label_id(db, guild_id, target_label)
+    await insert_choice(db, anecdote.id, target_label_id, is_correct=1)
     for label in choice_labels:
-        await AnecdoteChoice.create(
-            db, anecdote_id=anecdote.id, label=label, is_correct=0
-        )
+        label_id = await get_or_create_label_id(db, guild_id, label)
+        await insert_choice(db, anecdote.id, label_id, is_correct=0)
     for position, item in enumerate(media):
         await AnecdoteMedia.create(
             db,
@@ -87,20 +90,30 @@ async def backfill_migrated_target_labels(
     forever otherwise. Rewriting a REVEALED anecdote's labels doesn't touch the Discord message
     already sent for it; it only keeps the stored data consistent. Safe to call on every startup:
     once a label is resolved it's no longer numeric, so there's nothing left to redo on later runs.
+
+    Label text is shared across anecdotes (anecdote_choice_labels), so resolving one numeric label
+    fixes every anecdote choice that used it at once — resolved counts distinct labels fixed, not
+    choice rows. If the resolved display name collides with a label already stored for the guild
+    (e.g. also used as a custom target), choices are repointed to that existing row instead of
+    renaming in place, to avoid violating the (guild_id, label) uniqueness constraint.
     """
     resolved = 0
-    for anecdote in await Anecdote.list(db):
-        guild = bot.get_guild(anecdote.guild_id)
+    for label_row in await AnecdoteChoiceLabel.list(db):
+        if not label_row.label.isdigit():
+            continue
+        guild = bot.get_guild(label_row.guild_id)
         if guild is None:
             continue
-        for choice in await get_choices(db, anecdote.id):
-            if not choice.label.isdigit():
-                continue
-            member = guild.get_member(int(choice.label))
-            if member is None:
-                continue
-            await AnecdoteChoice.update(db, choice.id, label=member.display_name)
-            resolved += 1
+        member = guild.get_member(int(label_row.label))
+        if member is None:
+            continue
+        new_label_id = await get_or_create_label_id(
+            db, label_row.guild_id, member.display_name
+        )
+        if new_label_id != label_row.id:
+            await repoint_label(db, label_row.id, new_label_id)
+            await AnecdoteChoiceLabel.delete(db, label_row.id)
+        resolved += 1
     if resolved:
         logger.info("Resolved %d migration-backfilled choice label(s)", resolved)
     return resolved
@@ -110,7 +123,7 @@ async def get_choices(
     db: psycopg.AsyncConnection, anecdote_id: int
 ) -> list[AnecdoteChoice]:
     """Return all MCQ choices for an anecdote (the target and its wrong choices)."""
-    return await AnecdoteChoice.list(db, anecdote_id=anecdote_id)
+    return await list_choices(db, anecdote_id)
 
 
 async def get_media(
