@@ -1,6 +1,7 @@
 import uuid
 from pathlib import Path
 from typing import Any, LiteralString, cast
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import psycopg
@@ -156,7 +157,7 @@ async def test_migration_failure_rolls_back_and_can_be_retried(
 
 
 @pytest.mark.asyncio
-async def test_init_db_connects_and_runs_migrations():
+async def test_init_db_connects_and_runs_migrations(monkeypatch, tmp_path):
     """init_db connects, applies the app's real migrations, and returns a usable connection."""
     schema = f"test_{uuid.uuid4().hex}"
     setup_conn = await psycopg.AsyncConnection.connect(
@@ -168,15 +169,118 @@ async def test_init_db_connects_and_runs_migrations():
     options = quote(f"-c search_path={schema}")
     scoped_url = f"{TEST_DATABASE_URL}?options={options}"
     migrations_path = Path(__file__).resolve().parent.parent.parent / "migrations"
+    monkeypatch.setattr("anecbot.models.database.backup_database", AsyncMock())
 
     try:
-        db = await init_db(scoped_url, migrations_path)
+        db = await init_db(scoped_url, migrations_path, tmp_path / "backups")
         try:
             version = await fetchall(db, "SELECT version FROM schema_version")
             assert version[0][0] >= 1
             assert "guilds" in await table_names(db)
         finally:
             await close_db(db)
+    finally:
+        await setup_conn.execute(cast(LiteralString, f'DROP SCHEMA "{schema}" CASCADE'))
+        await setup_conn.commit()
+        await setup_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_init_db_backs_up_before_pending_migrations(monkeypatch, tmp_path):
+    """init_db calls backup_database exactly once when migrations are pending."""
+    schema = f"test_{uuid.uuid4().hex}"
+    setup_conn = await psycopg.AsyncConnection.connect(
+        TEST_DATABASE_URL, autocommit=False
+    )
+    await setup_conn.execute(cast(LiteralString, f'CREATE SCHEMA "{schema}"'))
+    await setup_conn.commit()
+
+    options = quote(f"-c search_path={schema}")
+    scoped_url = f"{TEST_DATABASE_URL}?options={options}"
+    migrations_dir = tmp_path / "migrations"
+    migrations_dir.mkdir()
+    (migrations_dir / "0001_create_foo.sql").write_text(
+        "CREATE TABLE foo (id INTEGER PRIMARY KEY);"
+    )
+    backup_dir = tmp_path / "backups"
+    backup_mock = AsyncMock()
+    monkeypatch.setattr("anecbot.models.database.backup_database", backup_mock)
+
+    try:
+        db = await init_db(scoped_url, migrations_dir, backup_dir)
+        await close_db(db)
+        backup_mock.assert_awaited_once_with(scoped_url, backup_dir)
+    finally:
+        await setup_conn.execute(cast(LiteralString, f'DROP SCHEMA "{schema}" CASCADE'))
+        await setup_conn.commit()
+        await setup_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_init_db_skips_backup_when_nothing_pending(monkeypatch, tmp_path):
+    """A second init_db call with nothing new to apply never calls backup_database."""
+    schema = f"test_{uuid.uuid4().hex}"
+    setup_conn = await psycopg.AsyncConnection.connect(
+        TEST_DATABASE_URL, autocommit=False
+    )
+    await setup_conn.execute(cast(LiteralString, f'CREATE SCHEMA "{schema}"'))
+    await setup_conn.commit()
+
+    options = quote(f"-c search_path={schema}")
+    scoped_url = f"{TEST_DATABASE_URL}?options={options}"
+    migrations_dir = tmp_path / "migrations"
+    migrations_dir.mkdir()
+    (migrations_dir / "0001_create_foo.sql").write_text(
+        "CREATE TABLE foo (id INTEGER PRIMARY KEY);"
+    )
+    backup_dir = tmp_path / "backups"
+    backup_mock = AsyncMock()
+    monkeypatch.setattr("anecbot.models.database.backup_database", backup_mock)
+
+    try:
+        db = await init_db(scoped_url, migrations_dir, backup_dir)
+        await close_db(db)
+        backup_mock.assert_awaited_once()
+
+        backup_mock.reset_mock()
+        db2 = await init_db(scoped_url, migrations_dir, backup_dir)
+        await close_db(db2)
+        backup_mock.assert_not_awaited()
+    finally:
+        await setup_conn.execute(cast(LiteralString, f'DROP SCHEMA "{schema}" CASCADE'))
+        await setup_conn.commit()
+        await setup_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_init_db_failed_backup_blocks_migration(monkeypatch, tmp_path):
+    """A failing backup prevents init_db from applying any migration."""
+    schema = f"test_{uuid.uuid4().hex}"
+    setup_conn = await psycopg.AsyncConnection.connect(
+        TEST_DATABASE_URL, autocommit=False
+    )
+    await setup_conn.execute(cast(LiteralString, f'CREATE SCHEMA "{schema}"'))
+    await setup_conn.commit()
+
+    options = quote(f"-c search_path={schema}")
+    scoped_url = f"{TEST_DATABASE_URL}?options={options}"
+    migrations_dir = tmp_path / "migrations"
+    migrations_dir.mkdir()
+    (migrations_dir / "0001_create_foo.sql").write_text(
+        "CREATE TABLE foo (id INTEGER PRIMARY KEY);"
+    )
+    backup_mock = AsyncMock(side_effect=RuntimeError("pg_dump failed"))
+    monkeypatch.setattr("anecbot.models.database.backup_database", backup_mock)
+
+    try:
+        with pytest.raises(RuntimeError, match="pg_dump failed"):
+            await init_db(scoped_url, migrations_dir, tmp_path / "backups")
+
+        check_conn = await psycopg.AsyncConnection.connect(scoped_url, autocommit=False)
+        try:
+            assert "foo" not in await table_names(check_conn)
+        finally:
+            await check_conn.close()
     finally:
         await setup_conn.execute(cast(LiteralString, f'DROP SCHEMA "{schema}" CASCADE'))
         await setup_conn.commit()
