@@ -20,14 +20,16 @@ GUILD_ID = 100
 AUTHOR_ID = 1
 PROLIFIC_AUTHOR_ID = 2
 TARGET_ID = 3
+THIRD_AUTHOR_ID = 4
 
 
 @pytest_asyncio.fixture
 async def players(db):
-    """Create a guild plus two authors and a target player."""
+    """Create a guild plus three authors and a target player."""
     await Guild.upsert(db, GUILD_ID)
     await Player.upsert(db, GUILD_ID, AUTHOR_ID, can_submit=1)
     await Player.upsert(db, GUILD_ID, PROLIFIC_AUTHOR_ID, can_submit=1)
+    await Player.upsert(db, GUILD_ID, THIRD_AUTHOR_ID, can_submit=1)
     await Player.upsert(db, GUILD_ID, TARGET_ID, can_be_target=1)
 
 
@@ -153,9 +155,10 @@ async def test_select_pending_anecdote_single_candidate_always_wins(db, players)
 
 
 @pytest.mark.asyncio
-async def test_select_pending_anecdote_favors_older_and_less_recent_author(db, players):
-    """A much-older anecdote from a never-published author strongly outweighs a same-day
-    anecdote from a just-published, prolific author, across many deterministic draws."""
+async def test_select_pending_anecdote_favors_never_published_author(db, players):
+    """With one anecdote per author, stage 1 is purely author recency (age never crosses the
+    author boundary in the two-stage model): the never-published author is favored over a
+    just-published one, across many deterministic draws."""
     favored = await _pending(db, AUTHOR_ID, "2026-01-01T00:00:00")
     await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-15T00:00:00")
 
@@ -168,11 +171,13 @@ async def test_select_pending_anecdote_favors_older_and_less_recent_author(db, p
     rng = random.Random(42)
 
     picks = [
-        await select_pending_anecdote(db, GUILD_ID, now, rng=rng) for _ in range(50)
+        await select_pending_anecdote(db, GUILD_ID, now, rng=rng) for _ in range(200)
     ]
 
     favored_count = sum(1 for p in picks if p is not None and p.id == favored.id)
-    assert favored_count > 45  # overwhelming majority of draws
+    assert (
+        favored_count > 100
+    )  # clear majority, not the ~overwhelming margin age used to add
 
 
 @pytest.mark.asyncio
@@ -231,10 +236,11 @@ async def test_compute_selection_probabilities_single_candidate_is_certain(db, p
 
 
 @pytest.mark.asyncio
-async def test_compute_selection_probabilities_favors_older_less_recent_author(
+async def test_compute_selection_probabilities_favors_never_published_author(
     db, players
 ):
-    """The older, never-published author's anecdote gets a higher probability."""
+    """With one anecdote per author, the never-published author's anecdote gets a higher
+    probability than the just-published one's — a pure author-level effect."""
     favored = await _pending(db, AUTHOR_ID, "2026-01-01T00:00:00")
     recent = await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-15T00:00:00")
     await _published(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
@@ -243,3 +249,165 @@ async def test_compute_selection_probabilities_favors_older_less_recent_author(
     probabilities = await compute_selection_probabilities(db, GUILD_ID, now)
 
     assert probabilities[favored.id] > probabilities[recent.id]
+
+
+# --- two-stage author fairness ---
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_volume_does_not_dominate_author_share(
+    db, players
+):
+    """An author with 20 pending anecdotes gets the same aggregate share as one with a
+    single anecdote, when neither has ever published (equal author weight)."""
+    now = datetime(2026, 7, 15, 0, 0)
+    prolific_ids = [
+        (await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-01T00:00:00")).id
+        for _ in range(20)
+    ]
+    single = await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")
+
+    probabilities = await compute_selection_probabilities(db, GUILD_ID, now)
+
+    prolific_share = sum(probabilities[aid] for aid in prolific_ids)
+    single_share = probabilities[single.id]
+    assert prolific_share == pytest.approx(single_share, rel=1e-6)
+    assert prolific_share == pytest.approx(0.5, rel=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_select_pending_anecdote_volume_does_not_dominate_author_share(
+    db, players
+):
+    """Across many draws, a 20-anecdote author is picked about as often as a 1-anecdote
+    author, not ~20x as often."""
+    now = datetime(2026, 7, 15, 0, 0)
+    prolific_ids = {
+        (await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-01T00:00:00")).id
+        for _ in range(20)
+    }
+    single = await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")
+    rng = random.Random(123)
+
+    picks = [
+        await select_pending_anecdote(db, GUILD_ID, now, rng=rng) for _ in range(200)
+    ]
+
+    prolific_count = sum(1 for p in picks if p is not None and p.id in prolific_ids)
+    single_count = sum(1 for p in picks if p is not None and p.id == single.id)
+    assert prolific_count + single_count == 200
+    # roughly balanced 50/50 rather than the ~20:1 a flat per-anecdote draw would give
+    assert 70 <= prolific_count <= 130
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_still_favors_older_within_author(
+    db, players
+):
+    """Within a single author's own queue, an older anecdote still gets a higher share."""
+    older = await _pending(db, AUTHOR_ID, "2026-01-01T00:00:00")
+    newer = await _pending(db, AUTHOR_ID, "2026-07-14T00:00:00")
+    now = datetime(2026, 7, 15, 0, 0)
+
+    probabilities = await compute_selection_probabilities(db, GUILD_ID, now)
+
+    assert probabilities[older.id] > probabilities[newer.id]
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_multi_author_multi_anecdote_sums_to_one(
+    db, players
+):
+    """Probabilities still sum to 1 with several authors each having several anecdotes."""
+    await _pending(db, AUTHOR_ID, "2026-01-01T00:00:00")
+    await _pending(db, AUTHOR_ID, "2026-02-01T00:00:00")
+    await _pending(db, PROLIFIC_AUTHOR_ID, "2026-03-01T00:00:00")
+    await _pending(db, PROLIFIC_AUTHOR_ID, "2026-04-01T00:00:00")
+    await _published(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
+    now = datetime(2026, 7, 15, 0, 0)
+
+    probabilities = await compute_selection_probabilities(db, GUILD_ID, now)
+
+    assert len(probabilities) == 4
+    assert sum(probabilities.values()) == pytest.approx(1.0)
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_three_equal_authors_split_evenly(
+    db, players
+):
+    """Three never-published authors, one anecdote each, same age -> ~1/3 each."""
+    a = await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")
+    b = await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-01T00:00:00")
+    c = await _pending(db, THIRD_AUTHOR_ID, "2026-07-01T00:00:00")
+    now = datetime(2026, 7, 15, 0, 0)
+
+    probabilities = await compute_selection_probabilities(db, GUILD_ID, now)
+
+    assert probabilities[a.id] == pytest.approx(1 / 3, rel=1e-6)
+    assert probabilities[b.id] == pytest.approx(1 / 3, rel=1e-6)
+    assert probabilities[c.id] == pytest.approx(1 / 3, rel=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_recent_publisher_penalized_despite_volume(
+    db, players
+):
+    """A just-published author's aggregate share stays below a fresh author's, even while
+    holding many more pending anecdotes."""
+    fresh_id = (await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")).id
+    prolific_ids = [
+        (await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-01T00:00:00")).id
+        for _ in range(10)
+    ]
+    await _published(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
+    await _published(db, PROLIFIC_AUTHOR_ID, "2026-07-15T00:00:00")
+    now = datetime(2026, 7, 15, 0, 0)
+
+    probabilities = await compute_selection_probabilities(db, GUILD_ID, now)
+
+    prolific_share = sum(probabilities[aid] for aid in prolific_ids)
+    assert probabilities[fresh_id] > prolific_share
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_extra_anecdote_redistributes_within_author_only(
+    db, players
+):
+    """Adding another pending anecdote to author A only reshuffles probability within A's own
+    group — author B's total share is unaffected."""
+    a1 = await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")
+    b = await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-01T00:00:00")
+    now = datetime(2026, 7, 15, 0, 0)
+
+    before = await compute_selection_probabilities(db, GUILD_ID, now)
+    b_share_before = before[b.id]
+
+    await _pending(db, AUTHOR_ID, "2026-07-02T00:00:00")
+
+    after = await compute_selection_probabilities(db, GUILD_ID, now)
+    b_share_after = after[b.id]
+
+    assert b_share_after == pytest.approx(b_share_before, rel=1e-6)
+    assert (
+        after[a1.id] < before[a1.id]
+    )  # a1 now shares its author's slice with a new sibling
+
+
+@pytest.mark.asyncio
+async def test_select_pending_anecdote_uniform_within_author_same_age(db, players):
+    """With a single author and same-age anecdotes, the within-author draw is roughly uniform."""
+    ids = {(await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")).id for _ in range(3)}
+    now = datetime(2026, 7, 15, 0, 0)
+    rng = random.Random(99)
+
+    picks = [
+        await select_pending_anecdote(db, GUILD_ID, now, rng=rng) for _ in range(300)
+    ]
+
+    counts = {
+        aid: sum(1 for p in picks if p is not None and p.id == aid) for aid in ids
+    }
+    assert sum(counts.values()) == 300
+    for count in counts.values():
+        assert 70 <= count <= 130  # roughly 1/3 each, allowing for randomness

@@ -26,26 +26,31 @@ def compute_author_weight(distances: list[int], tau: float) -> float:
     return 1 / (1 + activity)
 
 
-async def _pending_weights(
+async def _author_grouped_weights(
     db: psycopg.AsyncConnection, guild_id: int, anecdotes: list[Anecdote], now: datetime
-) -> dict[int, float]:
-    """Return {anecdote_id: weight} for the given (already-fetched) PENDING anecdotes."""
+) -> tuple[dict[int, list[Anecdote]], dict[int, float], dict[int, float]]:
+    """Return (anecdotes grouped by author_id, {author_id: weight}, {anecdote_id: age weight})."""
     total_published = await count_total_published(db, guild_id)
     tau = max(1.0, total_published * AUTHOR_TAU_FRACTION)
 
-    author_ids = list({anecdote.author_id for anecdote in anecdotes})
-    distances_by_author = await get_author_publish_distances_bulk(
-        db, guild_id, author_ids
-    )
-
-    weights: dict[int, float] = {}
+    anecdotes_by_author: dict[int, list[Anecdote]] = {}
     for anecdote in anecdotes:
-        age_weight = compute_age_weight(
+        anecdotes_by_author.setdefault(anecdote.author_id, []).append(anecdote)
+
+    distances_by_author = await get_author_publish_distances_bulk(
+        db, guild_id, list(anecdotes_by_author)
+    )
+    author_weight = {
+        author_id: compute_author_weight(distances_by_author[author_id], tau)
+        for author_id in anecdotes_by_author
+    }
+    age_weight = {
+        anecdote.id: compute_age_weight(
             datetime.fromisoformat(anecdote.created_at), now
         )
-        distances = distances_by_author[anecdote.author_id]
-        weights[anecdote.id] = age_weight * compute_author_weight(distances, tau)
-    return weights
+        for anecdote in anecdotes
+    }
+    return anecdotes_by_author, author_weight, age_weight
 
 
 async def select_pending_anecdote(
@@ -54,25 +59,48 @@ async def select_pending_anecdote(
     now: datetime,
     rng: random.Random | None = None,
 ) -> Anecdote | None:
-    """Weighted-random pick among PENDING anecdotes, or None if the queue is empty."""
+    """Two-stage weighted-random pick: an author first, then one of their PENDING anecdotes."""
     anecdotes = await Anecdote.list(db, guild_id=guild_id, state=AnecdoteState.PENDING)
     if not anecdotes:
         return None
 
-    weights_by_id = await _pending_weights(db, guild_id, anecdotes, now)
-    weights = [weights_by_id[a.id] for a in anecdotes]
+    anecdotes_by_author, author_weight, age_weight = await _author_grouped_weights(
+        db, guild_id, anecdotes, now
+    )
 
     rng = rng or random.Random()
-    return rng.choices(anecdotes, weights=weights, k=1)[0]
+    author_ids = list(anecdotes_by_author)
+    chosen_author = rng.choices(
+        author_ids, weights=[author_weight[aid] for aid in author_ids], k=1
+    )[0]
+
+    author_anecdotes = anecdotes_by_author[chosen_author]
+    return rng.choices(
+        author_anecdotes,
+        weights=[age_weight[a.id] for a in author_anecdotes],
+        k=1,
+    )[0]
 
 
 async def compute_selection_probabilities(
     db: psycopg.AsyncConnection, guild_id: int, now: datetime
 ) -> dict[int, float]:
-    """Return each PENDING anecdote's normalized selection probability (weight / total weight)."""
+    """Return each PENDING anecdote's normalized selection probability (author prob * within-author prob)."""
     anecdotes = await Anecdote.list(db, guild_id=guild_id, state=AnecdoteState.PENDING)
     if not anecdotes:
         return {}
-    weights_by_id = await _pending_weights(db, guild_id, anecdotes, now)
-    total_weight = sum(weights_by_id.values())
-    return {aid: weight / total_weight for aid, weight in weights_by_id.items()}
+
+    anecdotes_by_author, author_weight, age_weight = await _author_grouped_weights(
+        db, guild_id, anecdotes, now
+    )
+    total_author_weight = sum(author_weight.values())
+
+    probabilities: dict[int, float] = {}
+    for author_id, author_anecdotes in anecdotes_by_author.items():
+        author_prob = author_weight[author_id] / total_author_weight
+        total_age_weight = sum(age_weight[a.id] for a in author_anecdotes)
+        for anecdote in author_anecdotes:
+            probabilities[anecdote.id] = author_prob * (
+                age_weight[anecdote.id] / total_age_weight
+            )
+    return probabilities

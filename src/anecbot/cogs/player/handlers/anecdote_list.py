@@ -119,6 +119,7 @@ class AnecdoteBrowserView(NavigablePagesView):
         self.anecdotes = anecdotes
         self.probabilities = probabilities
         self.target_labels = target_labels
+        self.author_probability = sum(probabilities.get(a.id, 0.0) for a in anecdotes)
         super().__init__(timeout=180)
 
     @property
@@ -142,6 +143,11 @@ class AnecdoteBrowserView(NavigablePagesView):
             title="Anecdotes en attente",
             description=with_blank_lines(anecdote.content),
             color=discord.Color.blue(),
+        )
+        embed.add_field(
+            name="Ta probabilité d'être tiré",
+            value=f"~{self.author_probability * 100:.1f}%",
+            inline=False,
         )
         embed.add_field(name="Cible", value=self._target_field(anecdote), inline=False)
         embed.add_field(
