@@ -15,3 +15,4 @@ class Settings(BaseSettings):
     )
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     log_file: str = Field(default="data/anecbot.log", alias="LOG_FILE")
+    backup_dir: str = Field(default="data/backups", alias="BACKUP_DIR")

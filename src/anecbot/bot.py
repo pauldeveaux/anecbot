@@ -115,7 +115,11 @@ def create_bot(settings: Settings) -> Bot:
         """Initialize the database, load cogs, and start background tasks."""
         if sys.platform == "win32":
             asyncio.ensure_future(_windows_ctrl_c_wakeup())
-        bot.db = await init_db(settings.database_url, Path(settings.migrations_dir))
+        bot.db = await init_db(
+            settings.database_url,
+            Path(settings.migrations_dir),
+            Path(settings.backup_dir),
+        )
         logger.info("Database initialized")
         await bot.load_extension("anecbot.cogs")
         logger.info("Cogs loaded")

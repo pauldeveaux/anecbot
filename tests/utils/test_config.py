@@ -13,6 +13,7 @@ def _clear_env(monkeypatch):
         "MIGRATIONS_DIR",
         "LOG_LEVEL",
         "LOG_FILE",
+        "BACKUP_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -43,6 +44,7 @@ def test_defaults_applied_when_only_required_fields_given(monkeypatch):
     assert settings.migrations_dir == "migrations"
     assert settings.log_level == "INFO"
     assert settings.log_file == "data/anecbot.log"
+    assert settings.backup_dir == "data/backups"
 
 
 def test_values_loaded_from_env_vars(monkeypatch):
@@ -52,6 +54,7 @@ def test_values_loaded_from_env_vars(monkeypatch):
     monkeypatch.setenv("MIGRATIONS_DIR", "custom_migrations")
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     monkeypatch.setenv("LOG_FILE", "custom.log")
+    monkeypatch.setenv("BACKUP_DIR", "custom_backups")
 
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
@@ -59,6 +62,7 @@ def test_values_loaded_from_env_vars(monkeypatch):
     assert settings.migrations_dir == "custom_migrations"
     assert settings.log_level == "DEBUG"
     assert settings.log_file == "custom.log"
+    assert settings.backup_dir == "custom_backups"
 
 
 def test_unknown_env_vars_are_ignored(monkeypatch):
