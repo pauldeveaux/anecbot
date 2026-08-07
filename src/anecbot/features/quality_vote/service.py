@@ -11,12 +11,15 @@ from anecbot.models.quality_vote import QualityVote
 async def record_quality_vote(
     db: psycopg.AsyncConnection, anecdote_id: int, voter_id: int, rating: int
 ) -> VoteResult:
-    """Record a 1-5 quality rating for the anecdote, closing at the same time as the guess vote."""
+    """Record a 1-5 quality rating, open through the reveal and until the grace period closes."""
     anecdote = await Anecdote.get(db, anecdote_id)
     if anecdote is None or anecdote.state not in (
         AnecdoteState.PUBLISHED,
         AnecdoteState.REVEALED,
     ):
+        return VoteResult.CLOSED
+
+    if anecdote.state == AnecdoteState.REVEALED and anecdote.revealed_at is None:
         return VoteResult.CLOSED
 
     if voter_id == anecdote.author_id:

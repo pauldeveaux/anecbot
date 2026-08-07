@@ -13,6 +13,7 @@ from anecbot.features.scheduler.service import (
     check_leaderboard_resets,
     check_publication_for_guild,
     check_publications,
+    check_rating_grace_period_for_guild,
     check_reveal_for_guild,
     check_reveals,
     is_leaderboard_reset_due,
@@ -436,6 +437,89 @@ async def test_check_reveals_continues_after_guild_failure(db, players):
     assert total == 1
     stored = await Anecdote.list(db, guild_id=OTHER_GUILD_ID, state="REVEALED")
     assert len(stored) == 1
+
+
+# --- check_rating_grace_period_for_guild ---
+
+
+async def _revealed_anecdote(
+    db: psycopg.AsyncConnection,
+    revealed_at: str,
+    message_id: int,
+    guild_id: int = GUILD_ID,
+) -> Anecdote:
+    """Insert a REVEALED anecdote (grace period open) with a fixed revealed_at/message id."""
+    created = await create_anecdote(
+        db, guild_id, AUTHOR_ID, "x", target_label="Cible", choice_labels=["Autre"]
+    )
+    return await Anecdote.update(
+        db,
+        created.id,
+        state="REVEALED",
+        revealed_at=revealed_at,
+        reveal_message_id=message_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_check_rating_grace_period_for_guild_finalizes_only_expired_anecdote(
+    db, players
+):
+    """Two REVEALED anecdotes, only one past its own deadline — only that one is finalized."""
+    expired = await _revealed_anecdote(db, "2026-07-13T14:00:00", 999)
+    still_open = await _revealed_anecdote(db, "2026-07-13T14:50:00", 998)
+    guild = await Guild.get(db, GUILD_ID)
+    assert guild is not None
+    channel = _FakeChannel({999: _FakeMessage(999), 998: _FakeMessage(998)})
+    bot = _FakeBot({CHANNEL_ID: channel})
+
+    count = await check_rating_grace_period_for_guild(
+        cast(discord.Client, bot), db, guild, datetime(2026, 7, 13, 15, 0)
+    )
+
+    assert count == 1
+    stored_expired = await Anecdote.get(db, expired.id)
+    assert stored_expired is not None
+    assert stored_expired.revealed_at is None
+    stored_open = await Anecdote.get(db, still_open.id)
+    assert stored_open is not None
+    assert stored_open.revealed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_check_rating_grace_period_for_guild_skips_when_not_started(db, players):
+    """A guild with started=0 finalizes nothing, regardless of timing."""
+    anecdote = await _revealed_anecdote(db, "2026-07-13T14:00:00", 999)
+    await Guild.upsert(db, GUILD_ID, started=0)
+    guild = await Guild.get(db, GUILD_ID)
+    assert guild is not None
+    channel = _FakeChannel({999: _FakeMessage(999)})
+    bot = _FakeBot({CHANNEL_ID: channel})
+
+    count = await check_rating_grace_period_for_guild(
+        cast(discord.Client, bot), db, guild, datetime(2026, 7, 13, 15, 0)
+    )
+
+    assert count == 0
+    stored = await Anecdote.get(db, anecdote.id)
+    assert stored is not None
+    assert stored.revealed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_check_rating_grace_period_for_guild_nothing_due(db, players):
+    """No REVEALED anecdote past its deadline finalizes nothing."""
+    await _revealed_anecdote(db, "2026-07-13T14:50:00", 999)
+    guild = await Guild.get(db, GUILD_ID)
+    assert guild is not None
+    channel = _FakeChannel({999: _FakeMessage(999)})
+    bot = _FakeBot({CHANNEL_ID: channel})
+
+    count = await check_rating_grace_period_for_guild(
+        cast(discord.Client, bot), db, guild, datetime(2026, 7, 13, 15, 0)
+    )
+
+    assert count == 0
 
 
 # --- is_leaderboard_reset_due ---
