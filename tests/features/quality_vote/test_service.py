@@ -91,8 +91,10 @@ async def test_record_quality_vote_rejected_when_not_published(db):
 
 @pytest.mark.asyncio
 async def test_record_quality_vote_accepted_when_revealed(db, anecdote):
-    """Rating a REVEALED anecdote is accepted — grace period keeps quality votes open."""
-    await Anecdote.update(db, anecdote.id, state="REVEALED")
+    """Rating a REVEALED anecdote is accepted while its grace period is still open."""
+    await Anecdote.update(
+        db, anecdote.id, state="REVEALED", revealed_at="2024-01-01T00:00:00"
+    )
 
     result = await record_quality_vote(db, anecdote.id, VOTER_ID, 4)
 
@@ -100,6 +102,17 @@ async def test_record_quality_vote_accepted_when_revealed(db, anecdote):
     vote = await QualityVote.get(db, anecdote.id, VOTER_ID)
     assert vote is not None
     assert vote.rating == 4
+
+
+@pytest.mark.asyncio
+async def test_record_quality_vote_rejected_once_grace_period_closed(db, anecdote):
+    """Rating a REVEALED anecdote is rejected once its grace period has been finalized."""
+    await Anecdote.update(db, anecdote.id, state="REVEALED")  # revealed_at stays None
+
+    result = await record_quality_vote(db, anecdote.id, VOTER_ID, 4)
+
+    assert result == VoteResult.CLOSED
+    assert await QualityVote.get(db, anecdote.id, VOTER_ID) is None
 
 
 @pytest.mark.asyncio
