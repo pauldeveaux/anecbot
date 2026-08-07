@@ -161,9 +161,17 @@ async def finish_publishing(
 
 
 async def finalize_revealed_anecdotes(
-    bot: discord.Client, db: psycopg.AsyncConnection, guild_id: int
+    bot: discord.Client,
+    db: psycopg.AsyncConnection,
+    guild_id: int,
+    anecdotes: list[Anecdote],
 ) -> None:
-    """Close rating grace period on all REVEALED anecdotes and update scores if needed."""
+    """Close rating grace period on the given REVEALED anecdotes and update scores if needed.
+
+    Only the anecdotes passed in are touched — never every REVEALED anecdote in the guild's
+    history — so an anecdote whose own grace deadline hasn't expired yet isn't closed early just
+    because a different anecdote in the same guild happened to expire first.
+    """
     guild = await Guild.get(db, guild_id)
     if guild is None or guild.channel_id is None:
         return
@@ -172,11 +180,10 @@ async def finalize_revealed_anecdotes(
     if channel is None:
         return
 
-    revealed = await Anecdote.list(db, guild_id=guild_id, state=AnecdoteState.REVEALED)
     any_bonus_changed = False
     discord_guild = bot.get_guild(guild_id)
 
-    for anecdote in revealed:
+    for anecdote in anecdotes:
         quality_votes = await QualityVote.list(db, anecdote_id=anecdote.id)
         current_ratings = [qv.rating for qv in quality_votes]
         original_ratings = [
@@ -328,7 +335,7 @@ async def restore_active_views(
     revealed = await Anecdote.list(db, state=AnecdoteState.REVEALED)
     restored_rating = 0
     for anecdote in revealed:
-        if anecdote.reveal_message_id is None:
+        if anecdote.reveal_message_id is None or anecdote.revealed_at is None:
             continue
         guild = await Guild.get(db, anecdote.guild_id)
         if guild is None or guild.channel_id is None:

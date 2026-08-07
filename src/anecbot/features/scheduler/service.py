@@ -265,7 +265,7 @@ async def check_rating_grace_period_for_guild(
             len(expired),
             guild.guild_id,
         )
-        await finalize_revealed_anecdotes(bot, db, guild.guild_id)
+        await finalize_revealed_anecdotes(bot, db, guild.guild_id, expired)
     return len(expired)
 
 

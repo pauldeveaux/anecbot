@@ -9,6 +9,7 @@ from anecbot.features.anecdote.service import create_anecdote
 from anecbot.features.publisher.service import (
     build_anecdote_embed,
     build_mcq_options,
+    finalize_revealed_anecdotes,
     publish_and_open_voting,
     publish_next_anecdote,
     recover_stuck_publications,
@@ -19,7 +20,9 @@ from anecbot.features.publisher.service import (
 from anecbot.models.anecdote import Anecdote
 from anecbot.models.anecdote_media import AnecdoteMedia
 from anecbot.models.guild import Guild
+from anecbot.models.leaderboard import LeaderboardEntry
 from anecbot.models.player import Player
+from anecbot.models.quality_vote import QualityVote
 from anecbot.utils.text import with_blank_lines
 
 GUILD_ID = 100
@@ -477,3 +480,120 @@ async def test_restore_active_views_skips_guild_the_bot_has_left(db, players):
     await restore_active_views(cast(discord.Client, bot), db)
 
     assert bot.added_views == []
+
+
+@pytest.mark.asyncio
+async def test_restore_active_views_registers_rating_view_while_grace_open(db, players):
+    """A REVEALED anecdote still within its grace period gets a rating view registered."""
+    anecdote = await Anecdote.create(
+        db, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="x"
+    )
+    await Anecdote.update(
+        db,
+        anecdote.id,
+        state="REVEALED",
+        reveal_message_id=999,
+        revealed_at="2026-07-13T15:00:00",
+    )
+    bot = _FakeBot({}, guild=_FakeGuild(GUILD_ID))
+
+    await restore_active_views(cast(discord.Client, bot), db)
+
+    assert len(bot.added_views) == 1
+    view, message_id = bot.added_views[0]
+    assert isinstance(view, discord.ui.View)
+    assert message_id == 999
+
+
+@pytest.mark.asyncio
+async def test_restore_active_views_skips_rating_view_once_grace_closed(db, players):
+    """A REVEALED anecdote whose grace period is already finalized gets no rating view."""
+    anecdote = await Anecdote.create(
+        db, guild_id=GUILD_ID, author_id=AUTHOR_ID, content="x"
+    )
+    await Anecdote.update(
+        db, anecdote.id, state="REVEALED", reveal_message_id=999
+    )  # revealed_at stays None
+    bot = _FakeBot({}, guild=_FakeGuild(GUILD_ID))
+
+    await restore_active_views(cast(discord.Client, bot), db)
+
+    assert bot.added_views == []
+
+
+# --- finalize_revealed_anecdotes ---
+
+
+async def _create_revealed_anecdote(db, *, reveal_message_id: int) -> Anecdote:
+    """Create a REVEALED anecdote (grace period open) with a reveal message id."""
+    anecdote = await _create_anecdote(db)
+    return await Anecdote.update(
+        db,
+        anecdote.id,
+        state="REVEALED",
+        revealed_at="2026-07-13T15:00:00",
+        reveal_message_id=reveal_message_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_finalize_revealed_anecdotes_adjusts_points_for_changed_rating(
+    db, players
+):
+    """The author's points move by the bonus delta when the average rating changed."""
+    anecdote = await _create_revealed_anecdote(db, reveal_message_id=999)
+    await QualityVote.upsert(db, anecdote.id, TARGET_ID, rating=5, guild_id=GUILD_ID)
+    await QualityVote.update(db, anecdote.id, TARGET_ID, rating_at_reveal=2)
+    channel = _FakeChannel()
+    channel._messages[999] = _FakeMessage(999)
+    bot = _FakeBot({CHANNEL_ID: channel}, guild=_FakeGuild(GUILD_ID))
+
+    await finalize_revealed_anecdotes(
+        cast(discord.Client, bot), db, GUILD_ID, [anecdote]
+    )
+
+    entry = await LeaderboardEntry.get(db, GUILD_ID, AUTHOR_ID)
+    assert entry is not None
+    assert entry.points == 3  # quality_bonus([5]) - quality_bonus([2]) == 3 - 0
+
+
+@pytest.mark.asyncio
+async def test_finalize_revealed_anecdotes_clears_revealed_at(db, players):
+    """A finalized anecdote's revealed_at is cleared, closing its grace period."""
+    anecdote = await _create_revealed_anecdote(db, reveal_message_id=999)
+    channel = _FakeChannel()
+    channel._messages[999] = _FakeMessage(999)
+    bot = _FakeBot({CHANNEL_ID: channel}, guild=_FakeGuild(GUILD_ID))
+
+    await finalize_revealed_anecdotes(
+        cast(discord.Client, bot), db, GUILD_ID, [anecdote]
+    )
+
+    stored = await Anecdote.get(db, anecdote.id)
+    assert stored is not None
+    assert stored.revealed_at is None
+
+
+@pytest.mark.asyncio
+async def test_finalize_revealed_anecdotes_leaves_unrelated_anecdote_untouched(
+    db, players
+):
+    """Only the passed-in anecdote is finalized — a still-open one in the same guild is left as is."""
+    expired = await _create_revealed_anecdote(db, reveal_message_id=999)
+    still_open = await _create_revealed_anecdote(db, reveal_message_id=998)
+    await QualityVote.upsert(db, still_open.id, TARGET_ID, rating=5, guild_id=GUILD_ID)
+    await QualityVote.update(db, still_open.id, TARGET_ID, rating_at_reveal=2)
+    channel = _FakeChannel()
+    channel._messages[999] = _FakeMessage(999)
+    channel._messages[998] = _FakeMessage(998)
+    bot = _FakeBot({CHANNEL_ID: channel}, guild=_FakeGuild(GUILD_ID))
+
+    await finalize_revealed_anecdotes(
+        cast(discord.Client, bot), db, GUILD_ID, [expired]
+    )
+
+    stored_open = await Anecdote.get(db, still_open.id)
+    assert stored_open is not None
+    assert stored_open.revealed_at is not None  # untouched, grace period still open
+    entry = await LeaderboardEntry.get(db, GUILD_ID, AUTHOR_ID)
+    assert entry is None  # still_open's rating change was not applied
