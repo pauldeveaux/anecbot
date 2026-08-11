@@ -83,6 +83,7 @@ USER_GUIDE = (
     "- `/leaderboard kind:accuracy` — classement par précision de vote\n"
     "- `/leaderboard kind:published` — classement par anecdotes révélées\n"
     "- `/leaderboard kind:votes` — classement par votes soumis\n"
+    "- `/leaderboard kind:accused` — classement des joueurs les plus accusés\n"
     "- +1 point par bonne réponse\n"
     "- L'auteur gagne un bonus/malus selon la note de qualité moyenne reçue "
     "(1-2 = -1, 2-2.5 = 0, 2.5-3.5 = +1, 3.5-4.5 = +2, 4.5-5 = +3)\n\n"

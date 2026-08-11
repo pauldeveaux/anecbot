@@ -14,6 +14,7 @@ LEADERBOARD_CHOICES = [
     app_commands.Choice(name="accuracy", value=LeaderboardKind.ACCURACY),
     app_commands.Choice(name="published", value=LeaderboardKind.PUBLISHED),
     app_commands.Choice(name="votes", value=LeaderboardKind.VOTES),
+    app_commands.Choice(name="accused", value=LeaderboardKind.ACCUSED),
 ]
 
 
