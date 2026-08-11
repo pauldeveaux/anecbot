@@ -48,6 +48,26 @@ async def count_revealed_by_author(
     return [(row[0], row[1]) for row in rows]
 
 
+async def count_accused_by_label(
+    db: psycopg.AsyncConnection, guild_id: int
+) -> list[tuple[str, int]]:
+    """Return (label, accused_count) pairs for the guild, ranked descending.
+
+    Only counts REVEALED anecdotes (same anti-deanonymization rationale as
+    count_revealed_by_author) so a currently-live anecdote's target isn't exposed early.
+    """
+    cursor = await db.execute(
+        "SELECT l.label, COUNT(*) FROM anecdote_choices c "
+        "JOIN anecdotes a ON a.id = c.anecdote_id "
+        "JOIN anecdote_choice_labels l ON l.id = c.label_id "
+        "WHERE a.guild_id = %s AND a.state = %s AND c.is_correct = 1 "
+        "GROUP BY l.label ORDER BY 2 DESC",
+        (guild_id, AnecdoteState.REVEALED),
+    )
+    rows = await cursor.fetchall()
+    return [(row[0], row[1]) for row in rows]
+
+
 async def delete_all_entries(db: psycopg.AsyncConnection, guild_id: int) -> None:
     """Delete every leaderboard entry for the guild."""
     await db.execute("DELETE FROM leaderboard WHERE guild_id = %s", (guild_id,))

@@ -7,6 +7,7 @@ import discord
 
 from anecbot.features.leaderboard.repository import (
     claim_leaderboard_reset,
+    count_accused_by_label,
     count_correct_votes_by_user,
     count_revealed_by_author,
     count_votes_by_user,
@@ -105,6 +106,32 @@ def build_ranked_embed(
     )
 
 
+def build_label_ranked_embed(
+    title: str, rows: list[tuple[str, str]], empty_message: str
+) -> discord.Embed:
+    """Build a ranked embed for a label-keyed leaderboard (not tied to a Discord user_id).
+
+    Unlike build_ranked_embed, rows are already display-ready text (e.g. an anecdote target's
+    interned label), so there's no Player/display-name resolution step.
+    """
+    shown = rows[:MAX_LEADERBOARD_ENTRIES]
+    remaining = len(rows) - len(shown)
+
+    if not rows:
+        description = empty_message
+    else:
+        description = "\n".join(
+            f"{rank}. {label} — {value}"
+            for rank, (label, value) in enumerate(shown, start=1)
+        )
+        if remaining > 0:
+            description += f"\n... et {remaining} de plus"
+
+    return discord.Embed(
+        title=title, description=description, color=discord.Color.gold()
+    )
+
+
 def build_leaderboard_embed(
     entries: list[LeaderboardEntry],
     players: dict[int, Player],
@@ -150,6 +177,14 @@ async def get_ranked_entries(
         (user_id, f"{correct}/{cast} ({correct / cast * 100:.0f}%)")
         for user_id, correct, cast in ranked
     ]
+
+
+async def get_accused_ranking(
+    db: psycopg.AsyncConnection, guild_id: int
+) -> list[tuple[str, str]]:
+    """Return (label, formatted_value) pairs ranking accused-most-often targets, descending."""
+    rows = await count_accused_by_label(db, guild_id)
+    return [(label, f"{count} accusation(s)") for label, count in rows]
 
 
 async def publish_leaderboard(

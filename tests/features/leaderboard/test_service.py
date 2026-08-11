@@ -9,9 +9,11 @@ from anecbot.features.anecdote.service import create_anecdote, get_choices
 from anecbot.features.leaderboard.service import (
     MAX_LEADERBOARD_ENTRIES,
     award_points,
+    build_label_ranked_embed,
     build_leaderboard_embed,
     build_player_entries,
     build_ranked_embed,
+    get_accused_ranking,
     get_ranked_entries,
     publish_leaderboard,
     reset_leaderboard,
@@ -373,3 +375,47 @@ async def test_get_ranked_entries_accuracy_excludes_zero_votes(db, two_anecdotes
     rows = await get_ranked_entries(db, GUILD_ID, LeaderboardKind.ACCURACY)
 
     assert rows == [(VOTER_ID, "1/2 (50%)")]
+
+
+@pytest.mark.asyncio
+async def test_get_accused_ranking_formats_and_orders(db, two_anecdotes):
+    """ACCUSED ranks by revealed-target count, formatted as 'X accusation(s)'."""
+    anecdote, other_anecdote, _, _ = two_anecdotes
+    third_anecdote = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "c", target_label="T", choice_labels=["W"]
+    )
+    await Anecdote.update(db, anecdote.id, state=AnecdoteState.REVEALED)
+    await Anecdote.update(db, other_anecdote.id, state=AnecdoteState.REVEALED)
+    await Anecdote.update(db, third_anecdote.id, state=AnecdoteState.REVEALED)
+
+    rows = await get_accused_ranking(db, GUILD_ID)
+
+    assert rows == [("T", "2 accusation(s)"), ("T2", "1 accusation(s)")]
+
+
+def test_build_label_ranked_embed_lists_each_entry():
+    """Each entry is shown as its own 'rank. label — value' line in the description."""
+    rows = [("Alice", "3 accusation(s)"), ("Bob", "1 accusation(s)")]
+
+    embed = build_label_ranked_embed("Titre", rows, "Rien pour l'instant.")
+
+    assert embed.title == "Titre"
+    assert embed.description == "1. Alice — 3 accusation(s)\n2. Bob — 1 accusation(s)"
+
+
+def test_build_label_ranked_embed_caps_to_top_n():
+    """Beyond MAX_LEADERBOARD_ENTRIES, a trailing count note is appended to the description."""
+    rows = [(f"L{i}", f"{i} accusation(s)") for i in range(MAX_LEADERBOARD_ENTRIES + 5)]
+
+    embed = build_label_ranked_embed("Titre", rows, "Rien pour l'instant.")
+
+    assert embed.description is not None
+    assert embed.description.endswith("\n... et 5 de plus")
+    assert len(embed.description.splitlines()) == MAX_LEADERBOARD_ENTRIES + 1
+
+
+def test_build_label_ranked_embed_empty():
+    """With no rows, a placeholder message is shown instead of an empty list."""
+    embed = build_label_ranked_embed("Titre", [], "Rien pour l'instant.")
+
+    assert embed.description == "Rien pour l'instant."

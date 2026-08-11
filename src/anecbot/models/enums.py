@@ -44,6 +44,7 @@ class LeaderboardKind(StrEnum):
     ACCURACY = "accuracy"
     PUBLISHED = "published"
     VOTES = "votes"
+    ACCUSED = "accused"
 
 
 class VoteResult(StrEnum):
