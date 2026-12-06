@@ -214,7 +214,7 @@ async def test_player_stats_average_rating_none_when_no_ratings(db):
 
 @pytest.mark.asyncio
 async def test_player_stats_votes_cast_and_correct_votes(db):
-    """votes_cast counts all votes; correct_votes only those matching the anecdote's target."""
+    """votes_cast counts revealed votes; correct_votes only those matching the target."""
     await Guild.upsert(db, GUILD_ID)
     await _add_player(db, GUILD_ID, AUTHOR_ID)
     anecdote = await create_anecdote(
@@ -236,6 +236,8 @@ async def test_player_stats_votes_cast_and_correct_votes(db):
         choice_labels=["Wrong2"],
     )
     other_choices = {c.label: c.id for c in await get_choices(db, other_anecdote.id)}
+    await Anecdote.update(db, anecdote.id, state=AnecdoteState.REVEALED)
+    await Anecdote.update(db, other_anecdote.id, state=AnecdoteState.REVEALED)
 
     await Vote.upsert(
         db,
@@ -266,4 +268,35 @@ async def test_player_stats_accuracy_none_when_no_votes(db):
     stats = await get_player_stats(db, GUILD_ID, VOTER_ID)
 
     assert stats.votes_cast == 0
+    assert stats.accuracy_pct is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [AnecdoteState.PUBLISHED, AnecdoteState.REVEALING])
+async def test_player_stats_ignore_votes_on_unrevealed_anecdotes(db, state):
+    """A vote on an anecdote not yet REVEALED doesn't move votes_cast/correct_votes."""
+    await Guild.upsert(db, GUILD_ID)
+    await _add_player(db, GUILD_ID, AUTHOR_ID)
+    anecdote = await create_anecdote(
+        db,
+        GUILD_ID,
+        AUTHOR_ID,
+        "test content",
+        target_label="Target",
+        choice_labels=["Wrong"],
+    )
+    choices = {c.label: c.id for c in await get_choices(db, anecdote.id)}
+    await Anecdote.update(db, anecdote.id, state=state)
+    await Vote.upsert(
+        db,
+        anecdote.id,
+        VOTER_ID,
+        voted_for_id=choices["Target"],
+        guild_id=GUILD_ID,
+    )
+
+    stats = await get_player_stats(db, GUILD_ID, VOTER_ID)
+
+    assert stats.votes_cast == 0
+    assert stats.correct_votes == 0
     assert stats.accuracy_pct is None

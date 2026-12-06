@@ -32,6 +32,8 @@ async def test_count_votes_by_user_groups_and_orders_desc(db):
     )
     choices = {c.label: c.id for c in await get_choices(db, anecdote.id)}
     other_choices = {c.label: c.id for c in await get_choices(db, other_anecdote.id)}
+    await Anecdote.update(db, anecdote.id, state=AnecdoteState.REVEALED)
+    await Anecdote.update(db, other_anecdote.id, state=AnecdoteState.REVEALED)
 
     await Vote.upsert(
         db, anecdote.id, VOTER_ID, voted_for_id=choices["T"], guild_id=GUILD_ID
@@ -94,6 +96,7 @@ async def test_count_correct_votes_by_user_only_counts_matching_choice(db):
         db, GUILD_ID, AUTHOR_ID, "a", target_label="T", choice_labels=["W"]
     )
     choices = {c.label: c.id for c in await get_choices(db, anecdote.id)}
+    await Anecdote.update(db, anecdote.id, state=AnecdoteState.REVEALED)
 
     await Vote.upsert(
         db, anecdote.id, VOTER_ID, voted_for_id=choices["T"], guild_id=GUILD_ID
@@ -109,6 +112,25 @@ async def test_count_correct_votes_by_user_only_counts_matching_choice(db):
     correct = await count_correct_votes_by_user(db, GUILD_ID)
 
     assert correct == {VOTER_ID: 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [AnecdoteState.PUBLISHED, AnecdoteState.REVEALING])
+async def test_vote_counts_exclude_unrevealed_anecdotes(db, state):
+    """Votes on an anecdote not yet REVEALED count neither as cast nor as correct."""
+    await Guild.upsert(db, GUILD_ID)
+    await Player.upsert(db, GUILD_ID, AUTHOR_ID)
+    anecdote = await create_anecdote(
+        db, GUILD_ID, AUTHOR_ID, "a", target_label="T", choice_labels=["W"]
+    )
+    choices = {c.label: c.id for c in await get_choices(db, anecdote.id)}
+    await Anecdote.update(db, anecdote.id, state=state)
+    await Vote.upsert(
+        db, anecdote.id, VOTER_ID, voted_for_id=choices["T"], guild_id=GUILD_ID
+    )
+
+    assert await count_votes_by_user(db, GUILD_ID) == []
+    assert await count_correct_votes_by_user(db, GUILD_ID) == {}
 
 
 @pytest.mark.asyncio

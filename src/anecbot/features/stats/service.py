@@ -6,13 +6,13 @@ import psycopg
 from anecbot.features.stats.repository import (
     average_quality_rating,
     count_correct_votes,
+    count_revealed_votes,
 )
 from anecbot.models.anecdote import Anecdote
 from anecbot.models.enums import AnecdoteState
 from anecbot.models.guild import Guild
 from anecbot.models.leaderboard import LeaderboardEntry, rank_of
 from anecbot.models.player import Player
-from anecbot.models.vote import Vote
 
 
 @dataclass
@@ -85,7 +85,7 @@ async def get_player_stats(
     revealed_count = await Anecdote.count(
         db, guild_id=guild_id, author_id=user_id, state=AnecdoteState.REVEALED
     )
-    votes_cast = await Vote.count(db, guild_id=guild_id, user_id=user_id)
+    votes_cast = await count_revealed_votes(db, guild_id, user_id)
     correct_votes = await count_correct_votes(db, guild_id, user_id)
 
     return PlayerStats(

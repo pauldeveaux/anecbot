@@ -7,11 +7,29 @@ import psycopg
 from anecbot.features.selector.repository import (
     count_total_published,
     get_author_publish_distances_bulk,
+    get_last_reveal_time,
 )
 from anecbot.models.anecdote import Anecdote
 from anecbot.models.enums import AnecdoteState
 
 AUTHOR_TAU_FRACTION = 0.1
+
+# The real draw counts every anecdote already drawn as publication history.
+_DRAW_HISTORY_STATES = (AnecdoteState.PUBLISHED, AnecdoteState.REVEALED)
+
+# Displayed probabilities are a snapshot as of the last reveal, so they only move once a day
+# when the author is public anyway. Anecdotes drawn but not yet revealed stay in the pool and
+# out of the publication history: otherwise, comparing one's own probability before and after
+# a publication would hint at who wrote the anecdote up for vote (its author's weight drops, or
+# they leave the pool entirely). Anecdotes submitted after the last reveal are left out until
+# the next one, so a submission doesn't shift everyone else's numbers either.
+_DISPLAY_POOL_STATES = (
+    AnecdoteState.PENDING,
+    AnecdoteState.RUNNING,
+    AnecdoteState.PUBLISHED,
+    AnecdoteState.REVEALING,
+)
+_DISPLAY_HISTORY_STATES = (AnecdoteState.REVEALED,)
 
 
 def compute_age_weight(created_at: datetime, now: datetime) -> float:
@@ -27,10 +45,14 @@ def compute_author_weight(distances: list[int], tau: float) -> float:
 
 
 async def _author_grouped_weights(
-    db: psycopg.AsyncConnection, guild_id: int, anecdotes: list[Anecdote], now: datetime
+    db: psycopg.AsyncConnection,
+    guild_id: int,
+    anecdotes: list[Anecdote],
+    now: datetime,
+    history_states: tuple[AnecdoteState, ...] = _DRAW_HISTORY_STATES,
 ) -> tuple[dict[int, list[Anecdote]], dict[int, float], dict[int, float]]:
     """Return (anecdotes grouped by author_id, {author_id: weight}, {anecdote_id: age weight})."""
-    total_published = await count_total_published(db, guild_id)
+    total_published = await count_total_published(db, guild_id, history_states)
     tau = max(1.0, total_published * AUTHOR_TAU_FRACTION)
 
     anecdotes_by_author: dict[int, list[Anecdote]] = {}
@@ -38,7 +60,7 @@ async def _author_grouped_weights(
         anecdotes_by_author.setdefault(anecdote.author_id, []).append(anecdote)
 
     distances_by_author = await get_author_publish_distances_bulk(
-        db, guild_id, list(anecdotes_by_author)
+        db, guild_id, list(anecdotes_by_author), history_states
     )
     author_weight = {
         author_id: compute_author_weight(distances_by_author[author_id], tau)
@@ -85,13 +107,23 @@ async def select_pending_anecdote(
 async def compute_selection_probabilities(
     db: psycopg.AsyncConnection, guild_id: int, now: datetime
 ) -> dict[int, float]:
-    """Return each PENDING anecdote's normalized selection probability (author prob * within-author prob)."""
-    anecdotes = await Anecdote.list(db, guild_id=guild_id, state=AnecdoteState.PENDING)
+    """Return each anecdote's selection probability as of the last reveal, for display only.
+
+    See _DISPLAY_POOL_STATES: the numbers only change on a reveal. Anecdotes submitted since
+    are absent from the result. Before any reveal, the snapshot is taken at `now`.
+    """
+    as_of = await get_last_reveal_time(db, guild_id) or now
+    anecdotes = [
+        anecdote
+        for state in _DISPLAY_POOL_STATES
+        for anecdote in await Anecdote.list(db, guild_id=guild_id, state=state)
+        if datetime.fromisoformat(anecdote.created_at) <= as_of
+    ]
     if not anecdotes:
         return {}
 
     anecdotes_by_author, author_weight, age_weight = await _author_grouped_weights(
-        db, guild_id, anecdotes, now
+        db, guild_id, anecdotes, as_of, history_states=_DISPLAY_HISTORY_STATES
     )
     total_author_weight = sum(author_weight.values())
 
