@@ -45,10 +45,6 @@ class _FakeMessage:
     async def edit(self, **kwargs: object) -> None:
         """No-op edit for scheduler tests — only publish_and_open_voting's side effects matter."""
 
-    async def reply(self, embed: discord.Embed | None = None) -> "_FakeMessage":
-        """Return a new fake message, standing in for a reveal reply."""
-        return _FakeMessage(message_id=self.id + 1)
-
 
 class _FakeChannel:
     """Stand-in for a Messageable channel — records sends, returns fake messages."""
@@ -64,6 +60,7 @@ class _FakeChannel:
         embed: discord.Embed | None = None,
         embeds: list[discord.Embed] | None = None,
         view: discord.ui.View | None = None,
+        reference: object | None = None,
     ) -> _FakeMessage:
         """Record the send and return a fake message with a fixed id.
 
