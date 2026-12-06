@@ -34,21 +34,17 @@ WRONG_CHOICE_ID = (
 
 
 class _FakeMessage:
-    """Stand-in for a sent discord.Message — records .edit()/.reply() calls."""
+    """Stand-in for a sent discord.Message — records .edit() calls and the reply sent to it."""
 
     def __init__(self, message_id: int):
         self.id = message_id
         self.edit_kwargs: dict[str, object] | None = None
         self.reply_embed: discord.Embed | None = None
+        self.reply_view: discord.ui.View | None = None
 
     async def edit(self, **kwargs: object) -> None:
         """Record exactly which kwargs edit() was called with."""
         self.edit_kwargs = kwargs
-
-    async def reply(self, embed: discord.Embed | None = None) -> "_FakeMessage":
-        """Record the embed sent as a reply and return a new fake message."""
-        self.reply_embed = embed
-        return _FakeMessage(message_id=self.id + 1)
 
 
 class _FakeChannel:
@@ -67,8 +63,13 @@ class _FakeChannel:
         *,
         embed: discord.Embed | None = None,
         view: discord.ui.View | None = None,
+        reference: object | None = None,
     ) -> _FakeMessage:
-        """Record the sent embed (used when the leaderboard is published)."""
+        """Record a reply on the referenced message (the reveal), else the sent embed (leaderboard)."""
+        if isinstance(reference, _FakeMessage):
+            reference.reply_embed = embed
+            reference.reply_view = view
+            return _FakeMessage(message_id=reference.id + 1)
         self.sent_embeds.append(embed)
         return _FakeMessage(message_id=len(self.sent_embeds) + 9000)
 
@@ -287,7 +288,8 @@ def test_build_reveal_embed_falls_back_to_count_when_votes_list_too_long():
 
 @pytest.mark.asyncio
 async def test_reveal_anecdote_transitions_to_revealed(db, players):
-    """Revealing closes the original message's view, replies with the results, and sets REVEALED."""
+    """Revealing removes the original message's view, replies with the results and the rating
+    buttons, and sets REVEALED."""
     anecdote = await _published_anecdote(db, "2026-07-13T15:00:00")
     correct_id = await _correct_choice_id(db, anecdote.id)
     await Vote.upsert(db, anecdote.id, VOTER_ID, voted_for_id=correct_id)
@@ -298,8 +300,8 @@ async def test_reveal_anecdote_transitions_to_revealed(db, players):
     result = await reveal_anecdote(cast(discord.Client, bot), db, anecdote)
 
     assert result.state == "REVEALED"
-    assert message.edit_kwargs is not None
-    assert isinstance(message.edit_kwargs["view"], RatingOnlyView)
+    assert message.edit_kwargs == {"view": None}
+    assert isinstance(message.reply_view, RatingOnlyView)
     assert message.reply_embed is not None
     content_field = message.reply_embed.fields[0]
     assert content_field.value == with_blank_lines("Un truc")

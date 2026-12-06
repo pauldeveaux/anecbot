@@ -106,6 +106,13 @@ class ConfirmDeleteView(discord.ui.View):
         await notify_unexpected_error(interaction, error, logger)
 
 
+def _format_probability(probability: float | None) -> str:
+    """Format a snapshot probability, or explain that it's not computed yet."""
+    if probability is None:
+        return "Calculée à la prochaine révélation"
+    return f"~{probability * 100:.1f}%"
+
+
 class AnecdoteBrowserView(NavigablePagesView):
     """Browse PENDING anecdotes one at a time, with Edit/Delete actions on the current one."""
 
@@ -119,7 +126,8 @@ class AnecdoteBrowserView(NavigablePagesView):
         self.anecdotes = anecdotes
         self.probabilities = probabilities
         self.target_labels = target_labels
-        self.author_probability = sum(probabilities.get(a.id, 0.0) for a in anecdotes)
+        snapshot = [probabilities[a.id] for a in anecdotes if a.id in probabilities]
+        self.author_probability = sum(snapshot) if snapshot else None
         super().__init__(timeout=180)
 
     @property
@@ -146,22 +154,21 @@ class AnecdoteBrowserView(NavigablePagesView):
         )
         embed.add_field(
             name="Ta probabilité d'être tiré",
-            value=f"~{self.author_probability * 100:.1f}%",
+            value=_format_probability(self.author_probability),
             inline=False,
         )
         embed.add_field(name="Cible", value=self._target_field(anecdote), inline=False)
         embed.add_field(
             name="Créée le", value=discord_timestamp(anecdote.created_at), inline=False
         )
-        probability = self.probabilities.get(anecdote.id, 0.0)
         embed.add_field(
             name="Probabilité de sélection",
-            value=f"~{probability * 100:.1f}%",
+            value=_format_probability(self.probabilities.get(anecdote.id)),
             inline=False,
         )
         embed.set_footer(
             text=f"Anecdote {self.page + 1}/{len(self.anecdotes)} — #{anecdote.id} · "
-            "Probabilités calculées en temps réel, elles évoluent avec la file."
+            "Probabilités mises à jour une fois par jour, à chaque révélation."
         )
         return embed
 
@@ -217,8 +224,9 @@ async def _show_browser(
             await interaction.response.send_message(content, ephemeral=True)
         return
 
-    # Probabilities are computed over the guild's whole PENDING queue (the draw isn't
-    # restricted to this author's own anecdotes), then narrowed down to the ones shown here.
+    # Probabilities are a snapshot of the guild's whole queue as of the last reveal (the draw
+    # isn't restricted to this author's own anecdotes), then narrowed down to the ones shown
+    # here. Frozen between reveals so they can't hint at who wrote the anecdote up for vote.
     probabilities = await compute_selection_probabilities(db, guild_id, utcnow())
 
     target_labels = {

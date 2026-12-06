@@ -58,6 +58,19 @@ async def _published(
     )
 
 
+async def _revealed(
+    db: psycopg.AsyncConnection,
+    author_id: int,
+    published_at: str,
+    revealed_at: str | None = None,
+) -> Anecdote:
+    """Create a REVEALED anecdote with a fixed published_at (and optional revealed_at)."""
+    published = await _published(db, author_id, published_at)
+    return await Anecdote.update(
+        db, published.id, state="REVEALED", revealed_at=revealed_at
+    )
+
+
 # --- compute_age_weight ---
 
 
@@ -243,12 +256,115 @@ async def test_compute_selection_probabilities_favors_never_published_author(
     probability than the just-published one's — a pure author-level effect."""
     favored = await _pending(db, AUTHOR_ID, "2026-01-01T00:00:00")
     recent = await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-15T00:00:00")
-    await _published(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
+    await _revealed(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
     now = datetime(2026, 7, 15, 0, 0)
 
     probabilities = await compute_selection_probabilities(db, GUILD_ID, now)
 
     assert probabilities[favored.id] > probabilities[recent.id]
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_unchanged_by_publication(db, players):
+    """Publishing an anecdote doesn't move anyone's displayed probability: comparing it
+    before/after a publication must not hint at who wrote the anecdote up for vote."""
+    mine = await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")
+    drawn = await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-01T00:00:00")
+    await _pending(db, THIRD_AUTHOR_ID, "2026-07-01T00:00:00")
+    await _revealed(db, THIRD_AUTHOR_ID, "2026-07-10T00:00:00")
+    now = datetime(2026, 7, 15, 0, 0)
+
+    before = await compute_selection_probabilities(db, GUILD_ID, now)
+    await Anecdote.update(
+        db, drawn.id, state="PUBLISHED", published_at="2026-07-15T00:00:00"
+    )
+    after = await compute_selection_probabilities(db, GUILD_ID, now)
+
+    assert after == pytest.approx(before)
+    assert after[mine.id] == pytest.approx(before[mine.id])
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_updates_on_reveal(db, players):
+    """Once the drawn anecdote is revealed (author public), it leaves the pool and joins the
+    history, so the displayed probabilities move."""
+    mine = await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")
+    drawn = await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-01T00:00:00")
+    now = datetime(2026, 7, 15, 0, 0)
+
+    await Anecdote.update(
+        db, drawn.id, state="PUBLISHED", published_at="2026-07-15T00:00:00"
+    )
+    published = await compute_selection_probabilities(db, GUILD_ID, now)
+    await Anecdote.update(db, drawn.id, state="REVEALED")
+    revealed = await compute_selection_probabilities(db, GUILD_ID, now)
+
+    assert published[mine.id] == pytest.approx(0.5)
+    assert revealed == {mine.id: pytest.approx(1.0)}
+
+
+@pytest.mark.asyncio
+async def test_select_pending_anecdote_still_penalizes_unrevealed_publication(
+    db, players
+):
+    """The real draw keeps counting a PUBLISHED-not-yet-revealed anecdote as history: only
+    the displayed probabilities are frozen."""
+    favored = await _pending(db, AUTHOR_ID, "2026-07-15T00:00:00")
+    await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-15T00:00:00")
+    for day in range(10, 16):
+        await _published(db, PROLIFIC_AUTHOR_ID, f"2026-07-{day}T00:00:00")
+    now = datetime(2026, 7, 15, 0, 0)
+    rng = random.Random(5)
+
+    picks = [
+        await select_pending_anecdote(db, GUILD_ID, now, rng=rng) for _ in range(200)
+    ]
+
+    favored_count = sum(1 for p in picks if p is not None and p.id == favored.id)
+    assert favored_count > 120
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_excludes_submissions_after_last_reveal(
+    db, players
+):
+    """An anecdote submitted after the last reveal has no probability yet and doesn't shift
+    anyone else's until the next reveal."""
+    await _revealed(
+        db, THIRD_AUTHOR_ID, "2026-07-14T08:00:00", revealed_at="2026-07-14T20:00:00"
+    )
+    mine = await _pending(db, AUTHOR_ID, "2026-07-10T00:00:00")
+    other = await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-10T00:00:00")
+    now = datetime(2026, 7, 15, 10, 0)
+
+    before = await compute_selection_probabilities(db, GUILD_ID, now)
+    late = await _pending(db, THIRD_AUTHOR_ID, "2026-07-15T09:00:00")
+    after = await compute_selection_probabilities(db, GUILD_ID, now)
+
+    assert late.id not in after
+    assert after == pytest.approx(before)
+    assert after[mine.id] == pytest.approx(0.5)
+    assert after[other.id] == pytest.approx(0.5)
+
+
+@pytest.mark.asyncio
+async def test_compute_selection_probabilities_age_frozen_at_last_reveal(db, players):
+    """Age weights are taken at the last reveal, not at `now`: the numbers don't drift
+    between two reveals."""
+    await _revealed(
+        db, THIRD_AUTHOR_ID, "2026-07-14T08:00:00", revealed_at="2026-07-14T20:00:00"
+    )
+    await _pending(db, AUTHOR_ID, "2026-07-01T00:00:00")
+    await _pending(db, AUTHOR_ID, "2026-07-14T00:00:00")
+
+    same_day = await compute_selection_probabilities(
+        db, GUILD_ID, datetime(2026, 7, 14, 21, 0)
+    )
+    days_later = await compute_selection_probabilities(
+        db, GUILD_ID, datetime(2026, 7, 20, 0, 0)
+    )
+
+    assert days_later == pytest.approx(same_day)
 
 
 # --- two-stage author fairness ---
@@ -323,7 +439,7 @@ async def test_compute_selection_probabilities_multi_author_multi_anecdote_sums_
     await _pending(db, AUTHOR_ID, "2026-02-01T00:00:00")
     await _pending(db, PROLIFIC_AUTHOR_ID, "2026-03-01T00:00:00")
     await _pending(db, PROLIFIC_AUTHOR_ID, "2026-04-01T00:00:00")
-    await _published(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
+    await _revealed(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
     now = datetime(2026, 7, 15, 0, 0)
 
     probabilities = await compute_selection_probabilities(db, GUILD_ID, now)
@@ -360,8 +476,8 @@ async def test_compute_selection_probabilities_recent_publisher_penalized_despit
         (await _pending(db, PROLIFIC_AUTHOR_ID, "2026-07-01T00:00:00")).id
         for _ in range(10)
     ]
-    await _published(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
-    await _published(db, PROLIFIC_AUTHOR_ID, "2026-07-15T00:00:00")
+    await _revealed(db, PROLIFIC_AUTHOR_ID, "2026-07-14T00:00:00")
+    await _revealed(db, PROLIFIC_AUTHOR_ID, "2026-07-15T00:00:00")
     now = datetime(2026, 7, 15, 0, 0)
 
     probabilities = await compute_selection_probabilities(db, GUILD_ID, now)

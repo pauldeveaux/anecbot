@@ -21,21 +21,17 @@ VOTER_ID = 3
 
 
 class _FakeMessage:
-    """Stand-in for a sent discord.Message — records .edit()/.reply() calls."""
+    """Stand-in for a sent discord.Message — records .edit() calls and the reply sent to it."""
 
     def __init__(self, message_id: int):
         self.id = message_id
         self.edit_kwargs: dict[str, object] | None = None
         self.reply_embed: discord.Embed | None = None
+        self.reply_view: discord.ui.View | None = None
 
     async def edit(self, **kwargs: object) -> None:
         """Record exactly which kwargs edit() was called with."""
         self.edit_kwargs = kwargs
-
-    async def reply(self, embed: discord.Embed | None = None) -> "_FakeMessage":
-        """Record the embed sent as a reply and return a new fake message."""
-        self.reply_embed = embed
-        return _FakeMessage(message_id=self.id + 1)
 
 
 class _FakeChannel:
@@ -52,12 +48,18 @@ class _FakeChannel:
         embed: discord.Embed | None = None,
         embeds: list[discord.Embed] | None = None,
         view: discord.ui.View | None = None,
+        reference: object | None = None,
     ) -> _FakeMessage:
         """Record the send and return a fake message with a fixed id.
 
         Accepts both embed= (leaderboard) and embeds= (publisher), since this fake is shared
-        across the integration test exercising both.
+        across the integration test exercising both. A send with reference= is the reveal
+        reply: it's recorded on the referenced message instead.
         """
+        if isinstance(reference, _FakeMessage):
+            reference.reply_embed = embed
+            reference.reply_view = view
+            return _FakeMessage(message_id=reference.id + 1)
         self.sent_embeds.append(
             embed if embed is not None else (embeds[0] if embeds else None)
         )
