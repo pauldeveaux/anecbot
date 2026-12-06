@@ -13,6 +13,7 @@ from anecbot.models.anecdote import Anecdote
 from anecbot.models.enums import AnecdoteState
 
 AUTHOR_TAU_FRACTION = 0.1
+AUTHOR_PENALTY_EXPONENT = 2
 
 # The real draw counts every anecdote already drawn as publication history.
 _DRAW_HISTORY_STATES = (AnecdoteState.PUBLISHED, AnecdoteState.REVEALED)
@@ -41,7 +42,7 @@ def compute_age_weight(created_at: datetime, now: datetime) -> float:
 def compute_author_weight(distances: list[int], tau: float) -> float:
     """Return a weight penalizing an author published frequently/recently, cumulative per anecdote."""
     activity = sum(math.exp(-distance / tau) for distance in distances)
-    return 1 / (1 + activity)
+    return (1 / (1 + activity)) ** AUTHOR_PENALTY_EXPONENT
 
 
 async def _author_grouped_weights(

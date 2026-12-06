@@ -118,7 +118,7 @@ def test_compute_author_weight_single_recent_publication_is_penalized():
     """A single very recent publication (distance 0) noticeably lowers the weight."""
     weight = compute_author_weight([0], tau=5.0)
 
-    assert weight == pytest.approx(1 / (1 + math.exp(0)))
+    assert weight == pytest.approx((1 / (1 + math.exp(0))) ** 2)
     assert weight < 1.0
 
 
