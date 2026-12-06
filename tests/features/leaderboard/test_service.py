@@ -291,7 +291,7 @@ def test_build_player_entries_caps_and_labels_with_rank_and_value():
 
 @pytest_asyncio.fixture
 async def two_anecdotes(db):
-    """Two anecdotes by AUTHOR_ID, each with a correct and a wrong choice."""
+    """Two REVEALED anecdotes by AUTHOR_ID, each with a correct and a wrong choice."""
     await Guild.upsert(db, GUILD_ID)
     await Player.upsert(db, GUILD_ID, AUTHOR_ID)
     anecdote = await create_anecdote(
@@ -302,6 +302,10 @@ async def two_anecdotes(db):
     )
     choices = {c.label: c.id for c in await get_choices(db, anecdote.id)}
     other_choices = {c.label: c.id for c in await get_choices(db, other_anecdote.id)}
+    anecdote = await Anecdote.update(db, anecdote.id, state=AnecdoteState.REVEALED)
+    other_anecdote = await Anecdote.update(
+        db, other_anecdote.id, state=AnecdoteState.REVEALED
+    )
     return anecdote, other_anecdote, choices, other_choices
 
 
@@ -373,3 +377,26 @@ async def test_get_ranked_entries_accuracy_excludes_zero_votes(db, two_anecdotes
     rows = await get_ranked_entries(db, GUILD_ID, LeaderboardKind.ACCURACY)
 
     assert rows == [(VOTER_ID, "1/2 (50%)")]
+
+
+@pytest.mark.asyncio
+async def test_get_ranked_entries_accuracy_ignores_open_anecdote(db, two_anecdotes):
+    """ACCURACY and VOTES ignore votes on a still-PUBLISHED anecdote (no pre-reveal leak)."""
+    anecdote, other_anecdote, choices, other_choices = two_anecdotes
+    await Anecdote.update(db, other_anecdote.id, state=AnecdoteState.PUBLISHED)
+    await Vote.upsert(
+        db, anecdote.id, VOTER_ID, voted_for_id=choices["W"], guild_id=GUILD_ID
+    )
+    await Vote.upsert(
+        db,
+        other_anecdote.id,
+        VOTER_ID,
+        voted_for_id=other_choices["T2"],
+        guild_id=GUILD_ID,
+    )
+
+    accuracy = await get_ranked_entries(db, GUILD_ID, LeaderboardKind.ACCURACY)
+    votes = await get_ranked_entries(db, GUILD_ID, LeaderboardKind.VOTES)
+
+    assert accuracy == [(VOTER_ID, "0/1 (0%)")]
+    assert votes == [(VOTER_ID, "1 vote(s)")]
