@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import psycopg
 import pytest
 import pytest_asyncio
@@ -6,8 +8,10 @@ from anecbot.features.selector.repository import (
     count_total_published,
     get_author_publish_distances,
     get_author_publish_distances_bulk,
+    get_last_reveal_time,
 )
 from anecbot.models.anecdote import Anecdote
+from anecbot.models.enums import AnecdoteState
 from anecbot.models.guild import Guild
 from anecbot.models.player import Player
 
@@ -83,6 +87,15 @@ async def test_count_total_published_is_per_guild(db, players):
 async def test_count_total_published_zero_when_none(db, players):
     """No anecdotes at all -> zero."""
     assert await count_total_published(db, GUILD_ID) == 0
+
+
+@pytest.mark.asyncio
+async def test_count_total_published_restricted_to_given_states(db, players):
+    """With states=(REVEALED,), a PUBLISHED-but-not-revealed anecdote isn't counted."""
+    await _anecdote(db, GUILD_ID, AUTHOR_ID, "PUBLISHED", "2026-01-01T00:00:00")
+    await _anecdote(db, GUILD_ID, AUTHOR_ID, "REVEALED", "2026-01-02T00:00:00")
+
+    assert await count_total_published(db, GUILD_ID, (AnecdoteState.REVEALED,)) == 1
 
 
 # --- get_author_publish_distances ---
@@ -186,3 +199,45 @@ async def test_get_author_publish_distances_bulk_includes_authors_with_no_public
 async def test_get_author_publish_distances_bulk_empty_author_list(db, players):
     """An empty author id list returns an empty dict without querying."""
     assert await get_author_publish_distances_bulk(db, GUILD_ID, []) == {}
+
+
+@pytest.mark.asyncio
+async def test_get_author_publish_distances_bulk_restricted_to_given_states(
+    db, players
+):
+    """With states=(REVEALED,), PUBLISHED anecdotes neither count as the author's history
+    nor as later publications in the distance."""
+    await _anecdote(db, GUILD_ID, AUTHOR_ID, "REVEALED", "2026-01-01T00:00:00")
+    await _anecdote(db, GUILD_ID, AUTHOR_ID, "PUBLISHED", "2026-01-02T00:00:00")
+    await _anecdote(db, GUILD_ID, OTHER_AUTHOR_ID, "PUBLISHED", "2026-01-03T00:00:00")
+
+    bulk = await get_author_publish_distances_bulk(
+        db, GUILD_ID, [AUTHOR_ID, OTHER_AUTHOR_ID], (AnecdoteState.REVEALED,)
+    )
+
+    assert bulk == {AUTHOR_ID: [0], OTHER_AUTHOR_ID: []}
+
+
+# --- get_last_reveal_time ---
+
+
+@pytest.mark.asyncio
+async def test_get_last_reveal_time_none_without_reveal(db, players):
+    """No REVEALED anecdote with a revealed_at -> None."""
+    await _anecdote(db, GUILD_ID, AUTHOR_ID, "PUBLISHED", "2026-01-01T00:00:00")
+
+    assert await get_last_reveal_time(db, GUILD_ID) is None
+
+
+@pytest.mark.asyncio
+async def test_get_last_reveal_time_returns_latest_in_guild(db, players):
+    """The latest revealed_at of the guild wins; other guilds are ignored."""
+    for guild_id, revealed_at in (
+        (GUILD_ID, "2026-01-01T20:00:00"),
+        (GUILD_ID, "2026-01-02T20:00:00"),
+        (OTHER_GUILD_ID, "2026-01-03T20:00:00"),
+    ):
+        created = await _anecdote(db, guild_id, AUTHOR_ID, "REVEALED", revealed_at)
+        await Anecdote.update(db, created.id, revealed_at=revealed_at)
+
+    assert await get_last_reveal_time(db, GUILD_ID) == datetime(2026, 1, 2, 20, 0)
